@@ -1,0 +1,134 @@
+== Цикл for | fori
+for (int i = 0; i < 10; i++) {
+
+}
+== Цикл while | whl
+while (true) {
+
+}
+== if / else | ife
+if (x > 0) {
+
+} else {
+
+}
+== switch | sw
+switch (k) {
+  case 1:
+    break;
+  default:
+    break;
+}
+== try / catch | trc
+try {
+
+} catch (Exception e) {
+  System.out.println(e.toString());
+}
+== Печать | sout
+System.out.println("");
+== main | psvm
+public static void main(String[] args) {
+
+}
+== Метод | meth
+static int f(int x) {
+  return x;
+}
+== Массив int | arr
+int[] a = new int[10];
+== Цикл по массиву | fora
+for (int i = 0; i < a.length; i++) {
+  int v = a[i];
+}
+== StringBuffer | sb
+StringBuffer sb = new StringBuffer();
+sb.append("");
+String s = sb.toString();
+== Случайное число | rnd
+Random r = new Random();
+int v = Math.abs(r.nextInt()) % 100;
+== Пауза | slp
+try {
+  Thread.sleep(50);
+} catch (InterruptedException e) {
+}
+== Время | now
+long t0 = System.currentTimeMillis();
+== Импорт MIDP | imp
+import java.util.*;
+import javax.microedition.midlet.*;
+import javax.microedition.lcdui.*;
+== Команда и обработчик | cmd
+Command ok = new Command("OK", Command.OK, 1);
+
+public void commandAction(Command c, Displayable d) {
+  if (c == ok) {
+
+  }
+}
+== Экран Form | form
+Form f = new Form("Заголовок");
+f.append("Текст");
+Display.getDisplay(this).setCurrent(f);
+== Класс Canvas | canv
+class Board extends Canvas {
+  protected void paint(Graphics g) {
+    g.setColor(0x000000);
+    g.fillRect(0, 0, getWidth(), getHeight());
+    g.setColor(0xFFFFFF);
+    g.drawString("Привет", 2, 2,
+      Graphics.TOP | Graphics.LEFT);
+  }
+
+  protected void keyPressed(int k) {
+    int a = getGameAction(k);
+    if (a == LEFT) { }
+    if (a == RIGHT) { }
+    if (a == UP) { }
+    if (a == DOWN) { }
+    if (a == FIRE) { }
+    repaint();
+  }
+}
+== Игровой цикл | loop
+class Game extends Canvas implements Runnable {
+  boolean running = true;
+
+  public void run() {
+    while (running) {
+      // шаг игры
+      repaint();
+      serviceRepaints();
+      try {
+        Thread.sleep(50);
+      } catch (InterruptedException e) {
+      }
+    }
+  }
+
+  protected void paint(Graphics g) {
+  }
+}
+== Рисование | draw
+g.setColor(0xFF0000);
+g.fillRect(x, y, 10, 10);
+g.drawLine(0, 0, 50, 50);
+g.drawString("текст", 0, 0, Graphics.TOP | Graphics.LEFT);
+== Таймер | tmr
+Timer t = new Timer();
+t.schedule(new TimerTask() {
+  public void run() {
+
+  }
+}, 0, 100);
+== Hex-строка байтов | hex
+static String hex(byte[] b) {
+  StringBuffer sb = new StringBuffer();
+  for (int i = 0; i < b.length; i++) {
+    int v = b[i] & 0xFF;
+    sb.append("0123456789abcdef".charAt(v >> 4));
+    sb.append("0123456789abcdef".charAt(v & 15));
+  }
+  return sb.toString();
+}

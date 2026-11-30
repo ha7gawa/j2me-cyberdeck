@@ -9,6 +9,7 @@
 
 ## Highlights
 
+- **On-Device Java IDE + Custom JVM (`janino_me/`)** — because CLDC 1.1 forbids `ClassLoader.defineClass()`, `JME Javac` pairs a CLDC 1.1 port of the Janino compiler with our own **custom JVM bytecode interpreter (`jmevm.Vm`)** and auto-generated MIDP/CLDC native bridge (`bridge.bin`). Write Java (or assemble visual blocks) on the phone's keypad, compile `.class` files on-device, and run interactive `MIDlet`/`Canvas` apps live inside the nested VM — or export installable `.jar`/`.jad` packages to the SD card!
 - **Zero external runtime dependencies on the phone** — every crypto primitive (`X25519`, `Ed25519`, `ChaCha20-Poly1305`, `SHA-256`, `SHA-512`, `Noise_IK_25519_ChaChaPoly`, `Deflate/Inflate`, `AES`, `GOST`), software 3D rasterizer, physics engine, and vector diagram renderer is written from scratch in pure Java 1.3 (`CLDC 1.1 / MIDP 2.0`), with **zero floating-point math** and **zero per-frame heap allocations** in hot loops.
 - **Encrypted Companion Gateway (`gateway/noise_gw.py`)** — a single-file Python server for Raspberry Pi / Linux that terminates modern TLS/HTTPS, Telegram Bot API, AI CLI backends, and offline `faster-whisper` voice transcription, speaking Noise IK + `zlib` over TCP to the 2007 handset over 2G/EDGE.
 - **100% Procedural Graphics & Vector Diagrams** — zero PNG assets in the 10-game collection (`831 KB`) and 286 runtime-rendered vector diagrams (`bar`, `plot`, `wave`, `pinout`, `mem`, `bits`, `flow`, `seq`, `table`, `net`, …) inside the 133-chapter encyclopedia (`973 KB`).
@@ -22,6 +23,7 @@
 | Component | Directory | JAR Size | Description |
 | :--- | :--- | :---: | :--- |
 | **Spravochnik** | [`spravochnik/`](spravochnik/) | ~973 KB | 133-chapter offline CS, cryptography, 3D graphics, C, Linux, MCU (Arduino/STM32), power electronics, DSP, reverse engineering & game physics encyclopedia (286 vector diagrams) + external `.spb` e-book reader (`E:/Books/`). |
+| **JME Javac (On-Phone IDE + VM)** | [`janino_me/`](janino_me/) | ~541 KB | Self-hosted Java compiler (CLDC 1.1 port of Janino), **custom JVM bytecode interpreter (`jmevm.Vm`)** with auto-generated MIDP/CLDC native bridge, keypad code editor, visual block constructor (`.blk`), and JSR-75 JAR builder right on the phone. |
 | **Games (10-in-1)** | [`games/`](games/) | ~831 KB | 10 original procedural games in one JAR: factory sim (2D/iso/3D), 2D sandbox, roguelike, turn-based RPG, 3D voxel island, rally & midnight racing (shared 16.16 OBB 4-corner physics), action-survival, **3D Orbital Space Sim (Elite/KSP-style)**, and **Logic Circuit & MCU Puzzle with live oscilloscope**. |
 | **CarLab** | [`carlab/`](carlab/) | ~48 KB | Interactive 2D/3D vehicle dynamics & rigid-body collision testbed (OBB 4-corner vs Circle vs Teleport, live parameter tuning, axle grip telemetry). |
 | **NokiaChat** | [`chatapp/`](chatapp/) | ~210 KB | Encrypted Telegram client (text, photos, voice/video notes, JSR-75 file send/download) + AI agent chat (voice prompts via offline Whisper, full Markdown/LaTeX/table rendering, pagination, export full chat directly to `.spb` for Spravochnik or `.md`, code snippet extractor, `.md` import). |
@@ -71,6 +73,7 @@ static final String SERVER_PUB = "YOUR_64_HEX_PUBLIC_KEY";
 
 ```bash
 ./spravochnik/build.sh   # -> spravochnik/dist/Spravochnik.jar (.jad)
+./janino_me/build.sh     # -> janino_me/dist/JmeJavac.jar (.jad)
 ./games/build.sh         # -> games/dist/Games.jar (.jad)
 ./carlab/build.sh        # -> carlab/dist/CarLab.jar (.jad)
 ./chatapp/build.sh       # -> chatapp/dist/NokiaChat.jar (.jad)
@@ -103,3 +106,5 @@ Supported converters include *Bare Metal Programming Guide (STM32)*, *The Embedd
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE`](LICENSE) for the full text.
+
+`janino_me/` includes an adapted CLDC 1.1 port of [Janino](https://janino-compiler.github.io/janino/), licensed under the BSD-3-Clause license (see [`janino_me/LICENSE-janino.txt`](janino_me/LICENSE-janino.txt)).

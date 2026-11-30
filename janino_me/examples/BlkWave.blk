@@ -1,0 +1,42 @@
+BLOCKS GAME 1
+0|start
+1|note|Бегущая волна без sin/float! Вверх/вниз — высота, влево/вправо — шаг
+1|set|phase|0
+1|set|amp|32
+1|set|per|48
+1|set|spd|2
+0|frame
+1|clear|0x000000
+1|keyif|UP
+2|if|amp < 56
+3|add|amp|2
+1|keyif|DOWN
+2|if|amp > 6
+3|add|amp|-2
+1|keyif|RIGHT
+2|if|per < 96
+3|add|per|2
+1|keyif|LEFT
+2|if|per > 16
+3|add|per|-2
+1|add|phase|spd
+1|set|half|per / 2
+1|set|cy|H / 2
+1|line|0|cy|W|cy|0x203040
+1|set|wx|0
+1|set|prevX|0
+1|set|prevY|cy
+1|while|wx <= W
+2|set|p|(wx + phase) % per
+2|if|p > half
+3|set|p|per - p
+2|set|wy|cy + amp - p * 2 * amp / half
+2|if|wx > 0
+3|line|prevX|prevY|wx|wy|0x00C000
+2|set|prevX|wx
+2|set|prevY|wy
+2|add|wx|4
+1|text|2|2|"волн. A=" + amp + " T=" + per|0xFFFFFF
+0|key
+1|if|key == Canvas.KEY_NUM5
+2|set|spd|-spd

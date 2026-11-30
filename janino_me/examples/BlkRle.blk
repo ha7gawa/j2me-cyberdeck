@@ -1,0 +1,31 @@
+BLOCKS TEXT 1
+0|main
+1|note|Идея сжатия RLE на полоске карты из 24 клеток (Сжатие)
+1|note|Клетки: 1=трава, 2=вода, 3=скала (повторы сжимаются в пары)
+1|set|total|24
+1|set|i|0
+1|set|prev|-1
+1|set|run|0
+1|set|pairs|0
+1|print|"Карта " + total + " байт -> серии RLE:"
+1|while|i < total
+2|set|cur|1
+2|if|i >= 8 && i < 14
+3|set|cur|2
+2|if|i >= 14 && i < 21
+3|set|cur|3
+2|if|cur == prev
+3|add|run|1
+2|else
+3|if|run > 0
+4|print|"  серия: " + run + " x тайл " + prev
+4|add|pairs|1
+3|set|prev|cur
+3|set|run|1
+2|add|i|1
+1|if|run > 0
+2|print|"  серия: " + run + " x тайл " + prev
+2|add|pairs|1
+1|set|rleBytes|pairs * 2
+1|set|pct|rleBytes * 100 / total
+1|print|"Было " + total + " Б, стало " + rleBytes + " Б (" + pct + "%)"

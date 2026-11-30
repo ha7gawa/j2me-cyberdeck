@@ -1,0 +1,31 @@
+BLOCKS TEXT 1
+0|main
+1|note|Учебный RSA: p=11, q=13 -> n=143, phi=120
+1|note|Открытый ключ e=7, секретный d=103 (7*103 mod 120 = 1)
+1|set|n|143
+1|set|e|7
+1|set|d|103
+1|set|msg|42
+1|print|"Исходное сообщение msg = " + msg + " (< " + n + ")"
+1|note|Шифрование: enc = msg^e mod n
+1|set|enc|1
+1|set|base|msg % n
+1|set|exp|e
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|enc|(enc * base) % n
+2|set|base|(base * base) % n
+2|set|exp|exp / 2
+1|print|"Шифртекст enc = " + enc
+1|note|Расшифровка: dec = enc^d mod n
+1|set|dec|1
+1|set|base|enc % n
+1|set|exp|d
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|dec|(dec * base) % n
+2|set|base|(base * base) % n
+2|set|exp|exp / 2
+1|print|"Расшифровано dec = " + dec
+1|if|dec == msg
+2|print|"OK: dec == msg!"

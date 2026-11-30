@@ -1,0 +1,19 @@
+BLOCKS TEXT 1
+0|main
+1|note|Алгоритм Евклида (Справочник: Алгоритмы 2)
+1|note|Поменяй a0 и b0 чтобы проверить другие числа
+1|set|a0|1071
+1|set|b0|462
+1|set|a|a0
+1|set|b|b0
+1|set|step|0
+1|print|"Евклид: НОД(" + a0 + ", " + b0 + ")"
+1|while|b != 0
+2|add|step|1
+2|set|t|a % b
+2|print|"шаг " + step + ": " + a + " % " + b + " = " + t
+2|set|a|b
+2|set|b|t
+1|set|lcm|(a0 / a) * b0
+1|print|"НОД = " + a + " (шагов: " + step + ")"
+1|print|"НОК = " + lcm

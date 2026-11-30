@@ -1,0 +1,15 @@
+BLOCKS TEXT 1
+0|main
+1|print|"Квадраты чисел:"
+1|set|n|1
+1|while|n <= 5
+2|print|n + " * " + n + " = " + n * n
+2|if|n % 2 == 0
+3|print|"  чётное"
+2|else
+3|print|"  нечётное"
+3|add|s|n
+2|add|n|1
+1|repeat|3
+2|add|s|100
+1|print|"сумма нечётных + 300: " + s

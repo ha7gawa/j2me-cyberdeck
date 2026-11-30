@@ -1,0 +1,27 @@
+BLOCKS GAME 1
+0|start
+1|note|Гистограмма из 8 столбиков + линия среднего. 5 — новые данные
+1|set|seed|19
+0|frame
+1|clear|0x203040
+1|set|s|seed
+1|set|i|0
+1|set|sum|0
+1|set|maxv|0
+1|while|i < 8
+2|set|s|(s * 29 + 17) % 97
+2|set|val|12 + s
+2|add|sum|val
+2|if|val > maxv
+3|set|maxv|val
+2|set|bx|8 + i * 14
+2|rect|bx|H - 12 - val|10|val|0x00C000
+2|add|i|1
+1|set|avg|sum / 8
+1|line|4|H - 12 - avg|W - 4|H - 12 - avg|0xFFD000
+1|line|4|H - 12|W - 4|H - 12|0xFFFFFF
+1|text|2|2|"max:" + maxv + " ср:" + avg + " (5)"|0xFFFFFF
+0|key
+1|if|key == Canvas.KEY_NUM5
+2|set|seed|rnd(1, 96)
+2|tone|72|25

@@ -1,0 +1,19 @@
+BLOCKS GAME 1
+0|start
+1|set|x|W / 2
+1|set|y|H / 2
+1|set|c|0x00C000
+0|frame
+1|clear|0x000000
+1|keyif|LEFT
+2|add|x|-3
+1|keyif|RIGHT
+2|add|x|3
+1|keyif|UP
+2|add|y|-3
+1|keyif|DOWN
+2|add|y|3
+1|rect|x - 8|y - 8|16|16|c
+0|key
+1|if|key == Canvas.KEY_NUM5
+2|set|c|rnd(0, 0xFFFFFF)

@@ -3,6 +3,7 @@ build/
 dist/
 */build/
 */dist/
+janino_me/gen/
 __pycache__/
 *.pyc
 *.pyo

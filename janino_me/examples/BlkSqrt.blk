@@ -1,0 +1,29 @@
+BLOCKS TEXT 1
+0|main
+1|note|Целый корень Ньютона без float (Оптимизация / Математика)
+1|note|x_next = (x + n / x) / 2 сходится за ~8 шагов
+1|set|n|100000
+1|set|x|n / 2
+1|set|step|0
+1|set|done|0
+1|print|"Корень из " + n + ":"
+1|while|done == 0
+2|add|step|1
+2|set|nxt|(x + n / x) / 2
+2|if|nxt >= x
+3|set|done|1
+2|else
+3|set|x|nxt
+2|print|"шаг " + step + ": x = " + x
+1|print|"isqrt(" + n + ") = " + x + " (" + x + "^2 = " + (x * x) + ")"
+1|note|Фиксированная точка: sqrt(2) * 1000 = isqrt(2000000)
+1|set|fn|2000000
+1|set|fx|2000
+1|set|done|0
+1|while|done == 0
+2|set|nxt|(fx + fn / fx) / 2
+2|if|nxt >= fx
+3|set|done|1
+2|else
+3|set|fx|nxt
+1|print|"sqrt(2) * 1000 = " + fx + " (1." + (fx % 1000) + ")"

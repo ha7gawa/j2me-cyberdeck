@@ -1,0 +1,21 @@
+BLOCKS TEXT 1
+0|main
+1|note|Быстрая степень a^e mod m за O(log e)
+1|note|Справочник: Алгоритмы 2 и Модульная арифметика
+1|set|base0|3
+1|set|exp0|13
+1|set|mod|100
+1|set|base|base0 % mod
+1|set|exp|exp0
+1|set|res|1
+1|set|step|0
+1|print|"Считаем " + base0 + "^" + exp0 + " mod " + mod
+1|while|exp > 0
+2|add|step|1
+2|set|bit|exp % 2
+2|if|bit == 1
+3|set|res|(res * base) % mod
+2|print|"шаг " + step + " бит=" + bit + " res=" + res + " base=" + base
+2|set|base|(base * base) % mod
+2|set|exp|exp / 2
+1|print|"Ответ: " + res + " (шагов: " + step + ")"

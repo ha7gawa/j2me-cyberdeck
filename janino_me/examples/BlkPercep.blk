@@ -1,0 +1,32 @@
+BLOCKS TEXT 1
+0|main
+1|note|Обучение одного нейрона (перцептрона) логическому AND (ИИ)
+1|note|Веса w1, w2 и смещение bias в целых числах (масштаб x10)
+1|set|w1|0
+1|set|w2|0
+1|set|bias|0
+1|set|lr|2
+1|set|epoch|1
+1|while|epoch <= 8
+2|set|errs|0
+2|set|idx|0
+2|while|idx < 4
+3|set|x1|idx / 2
+3|set|x2|idx % 2
+3|set|targ|0
+3|if|x1 == 1 && x2 == 1
+4|set|targ|1
+3|set|sum|x1 * w1 + x2 * w2 + bias
+3|set|pred|0
+3|if|sum >= 0
+4|set|pred|1
+3|set|diff|targ - pred
+3|if|diff != 0
+4|add|errs|1
+4|add|w1|lr * diff * x1
+4|add|w2|lr * diff * x2
+4|add|bias|lr * diff
+3|add|idx|1
+2|print|"Эпоха " + epoch + ": ошибок=" + errs + " w=(" + w1 + "," + w2 + ") b=" + bias
+2|add|epoch|1
+1|print|"Обучение AND завершено!"

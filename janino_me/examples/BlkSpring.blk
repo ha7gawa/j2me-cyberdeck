@@ -1,0 +1,41 @@
+BLOCKS GAME 1
+0|start
+1|note|Физика пружины и демпфирование (Матанализ / Физика игр)
+1|note|Стрелки двигают цель, 5 — случайная цель
+1|set|tx|W / 2
+1|set|ty|H / 2
+1|set|x10|W * 5
+1|set|y10|H * 5
+1|set|vx10|0
+1|set|vy10|0
+0|frame
+1|clear|0x203040
+1|keyif|LEFT
+2|if|tx > 8
+3|add|tx|-4
+1|keyif|RIGHT
+2|if|tx < W - 8
+3|add|tx|4
+1|keyif|UP
+2|if|ty > 20
+3|add|ty|-4
+1|keyif|DOWN
+2|if|ty < H - 8
+3|add|ty|4
+1|set|ax|(tx * 10 - x10) / 10
+1|set|ay|(ty * 10 - y10) / 10
+1|set|vx10|vx10 * 84 / 100 + ax
+1|set|vy10|vy10 * 84 / 100 + ay
+1|add|x10|vx10
+1|add|y10|vy10
+1|set|px|x10 / 10
+1|set|py|y10 / 10
+1|line|tx|ty|px|py|0x808080
+1|circle|tx|ty|3|0xFFD000
+1|circle|px|py|6|0x00C0C0
+1|text|2|2|"Пружина: стрелки / 5"|0xFFFFFF
+0|key
+1|if|key == Canvas.KEY_NUM5
+2|set|tx|rnd(14, W - 14)
+2|set|ty|rnd(24, H - 14)
+2|tone|72|20

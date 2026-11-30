@@ -1,0 +1,759 @@
+    // ================= интерпретатор =================
+    //
+    // Числа живут только в si/li, ссылки только в so/lo: каждая инструкция
+    // трогает один массив. Адрес возврата jsr кладётся в so как Integer.
+    // Смещения переходов разбираются прямо на месте, без вызова функций.
+    // Адрес инструкции для поиска обработчика исключения - это pc:
+    // ни одна инструкция не сдвигает pc до того, как может бросить исключение.
+
+    void exec(VmMethod m, int[] li, Object[] lo) throws Throwable {
+        final VmClass cls = m.owner;
+        final byte[] code = m.code;
+        final int[] si = new int[m.maxStack + 1];
+        final Object[] so = new Object[m.maxStack + 1];
+        int sp = 0;
+        int pc = 0;
+        for (;;) {
+            try {
+                for (;;) {
+                    switch (code[pc] & 0xFF) {
+                        case 0x00: // nop
+                            pc++;
+                            break;
+                        case 0x01: // aconst_null
+                            so[sp++] = null;
+                            pc++;
+                            break;
+                        case 0x02: si[sp++] = -1; pc++; break;
+                        case 0x03: si[sp++] = 0; pc++; break;
+                        case 0x04: si[sp++] = 1; pc++; break;
+                        case 0x05: si[sp++] = 2; pc++; break;
+                        case 0x06: si[sp++] = 3; pc++; break;
+                        case 0x07: si[sp++] = 4; pc++; break;
+                        case 0x08: si[sp++] = 5; pc++; break;
+                        case 0x09: si[sp] = 0; si[sp + 1] = 0; sp += 2; pc++; break; // lconst_0
+                        case 0x0a: si[sp] = 0; si[sp + 1] = 1; sp += 2; pc++; break; // lconst_1
+                        case 0x0b: si[sp++] = Float.floatToIntBits(0f); pc++; break;
+                        case 0x0c: si[sp++] = Float.floatToIntBits(1f); pc++; break;
+                        case 0x0d: si[sp++] = Float.floatToIntBits(2f); pc++; break;
+                        case 0x0e: putD(si, sp, 0.0); sp += 2; pc++; break;
+                        case 0x0f: putD(si, sp, 1.0); sp += 2; pc++; break;
+                        case 0x10: // bipush
+                            si[sp++] = code[pc + 1];
+                            pc += 2;
+                            break;
+                        case 0x11: // sipush
+                            si[sp++] = (code[pc + 1] << 8) | (code[pc + 2] & 0xFF);
+                            pc += 3;
+                            break;
+                        case 0x12: case 0x13: { // ldc, ldc_w
+                            int k;
+                            int len;
+                            if ((code[pc] & 0xFF) == 0x12) {
+                                k = code[pc + 1] & 0xFF;
+                                len = 2;
+                            } else {
+                                k = ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF);
+                                len = 3;
+                            }
+                            switch (cls.tag[k]) {
+                                case 3:
+                                case 4:
+                                    si[sp++] = cls.cpA[k];
+                                    break;
+                                case 8:
+                                    so[sp++] = cls.utf[cls.cpA[k]];
+                                    break;
+                                default:
+                                    throw new RuntimeException("ldc: тег " + cls.tag[k]);
+                            }
+                            pc += len;
+                            break;
+                        }
+                        case 0x14: { // ldc2_w
+                            putLong(si, sp, cls.cpL[((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF)]);
+                            sp += 2;
+                            pc += 3;
+                            break;
+                        }
+                        case 0x15: case 0x17: // iload, fload
+                            si[sp++] = li[code[pc + 1] & 0xFF];
+                            pc += 2;
+                            break;
+                        case 0x19: // aload
+                            so[sp++] = lo[code[pc + 1] & 0xFF];
+                            pc += 2;
+                            break;
+                        case 0x16: case 0x18: { // lload, dload
+                            int k = code[pc + 1] & 0xFF;
+                            si[sp] = li[k];
+                            si[sp + 1] = li[k + 1];
+                            sp += 2;
+                            pc += 2;
+                            break;
+                        }
+                        case 0x1a: case 0x22: si[sp++] = li[0]; pc++; break; // iload_0, fload_0
+                        case 0x1b: case 0x23: si[sp++] = li[1]; pc++; break;
+                        case 0x1c: case 0x24: si[sp++] = li[2]; pc++; break;
+                        case 0x1d: case 0x25: si[sp++] = li[3]; pc++; break;
+                        case 0x2a: so[sp++] = lo[0]; pc++; break; // aload_0
+                        case 0x2b: so[sp++] = lo[1]; pc++; break;
+                        case 0x2c: so[sp++] = lo[2]; pc++; break;
+                        case 0x2d: so[sp++] = lo[3]; pc++; break;
+                        case 0x1e: case 0x1f: case 0x20: case 0x21: // lload_n
+                        case 0x26: case 0x27: case 0x28: case 0x29: { // dload_n
+                            int k = ((code[pc] & 0xFF) - 0x1e) & 3;
+                            si[sp] = li[k];
+                            si[sp + 1] = li[k + 1];
+                            sp += 2;
+                            pc++;
+                            break;
+                        }
+                        case 0x2e: // iaload
+                            sp--;
+                            si[sp - 1] = ((int[]) so[sp - 1])[si[sp]];
+                            pc++;
+                            break;
+                        case 0x2f: // laload
+                            putLong(si, sp - 2, ((long[]) so[sp - 2])[si[sp - 1]]);
+                            pc++;
+                            break;
+                        case 0x30: // faload
+                            sp--;
+                            si[sp - 1] = Float.floatToIntBits(((float[]) so[sp - 1])[si[sp]]);
+                            pc++;
+                            break;
+                        case 0x31: // daload
+                            putD(si, sp - 2, ((double[]) so[sp - 2])[si[sp - 1]]);
+                            pc++;
+                            break;
+                        case 0x32: { // aaload
+                            sp--;
+                            Object[] a = (Object[]) so[sp - 1];
+                            if (a == null) {
+                                throw new NullPointerException();
+                            }
+                            so[sp - 1] = a[si[sp]];
+                            pc++;
+                            break;
+                        }
+                        case 0x33: { // baload
+                            sp--;
+                            Object a = so[sp - 1];
+                            int i = si[sp];
+                            si[sp - 1] = a instanceof byte[] ? ((byte[]) a)[i] : (((boolean[]) a)[i] ? 1 : 0);
+                            pc++;
+                            break;
+                        }
+                        case 0x34: // caload
+                            sp--;
+                            si[sp - 1] = ((char[]) so[sp - 1])[si[sp]];
+                            pc++;
+                            break;
+                        case 0x35: // saload
+                            sp--;
+                            si[sp - 1] = ((short[]) so[sp - 1])[si[sp]];
+                            pc++;
+                            break;
+                        case 0x36: case 0x38: // istore, fstore
+                            li[code[pc + 1] & 0xFF] = si[--sp];
+                            pc += 2;
+                            break;
+                        case 0x3a: { // astore
+                            int k = code[pc + 1] & 0xFF;
+                            lo[k] = so[--sp];
+                            so[sp] = null;
+                            pc += 2;
+                            break;
+                        }
+                        case 0x37: case 0x39: { // lstore, dstore
+                            int k = code[pc + 1] & 0xFF;
+                            sp -= 2;
+                            li[k] = si[sp];
+                            li[k + 1] = si[sp + 1];
+                            pc += 2;
+                            break;
+                        }
+                        case 0x3b: case 0x43: li[0] = si[--sp]; pc++; break; // istore_0, fstore_0
+                        case 0x3c: case 0x44: li[1] = si[--sp]; pc++; break;
+                        case 0x3d: case 0x45: li[2] = si[--sp]; pc++; break;
+                        case 0x3e: case 0x46: li[3] = si[--sp]; pc++; break;
+                        case 0x4b: lo[0] = so[--sp]; so[sp] = null; pc++; break; // astore_0
+                        case 0x4c: lo[1] = so[--sp]; so[sp] = null; pc++; break;
+                        case 0x4d: lo[2] = so[--sp]; so[sp] = null; pc++; break;
+                        case 0x4e: lo[3] = so[--sp]; so[sp] = null; pc++; break;
+                        case 0x3f: case 0x40: case 0x41: case 0x42: // lstore_n
+                        case 0x47: case 0x48: case 0x49: case 0x4a: { // dstore_n
+                            int k = ((code[pc] & 0xFF) - 0x3f) & 3;
+                            sp -= 2;
+                            li[k] = si[sp];
+                            li[k + 1] = si[sp + 1];
+                            pc++;
+                            break;
+                        }
+                        case 0x4f: // iastore
+                            sp -= 3;
+                            ((int[]) so[sp])[si[sp + 1]] = si[sp + 2];
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x50: // lastore
+                            sp -= 4;
+                            ((long[]) so[sp])[si[sp + 1]] = getLong(si, sp + 2);
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x51: // fastore
+                            sp -= 3;
+                            ((float[]) so[sp])[si[sp + 1]] = getF(si, sp + 2);
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x52: // dastore
+                            sp -= 4;
+                            ((double[]) so[sp])[si[sp + 1]] = getD(si, sp + 2);
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x53: { // aastore
+                            sp -= 3;
+                            Object[] a = (Object[]) so[sp];
+                            Object v = so[sp + 2];
+                            if (v instanceof VmObject && a.getClass() != Object[].class) {
+                                v = toHost(v);
+                            }
+                            a[si[sp + 1]] = v;
+                            so[sp] = null;
+                            so[sp + 2] = null;
+                            pc++;
+                            break;
+                        }
+                        case 0x54: { // bastore
+                            sp -= 3;
+                            Object a = so[sp];
+                            if (a instanceof byte[]) {
+                                ((byte[]) a)[si[sp + 1]] = (byte) si[sp + 2];
+                            } else {
+                                ((boolean[]) a)[si[sp + 1]] = (si[sp + 2] & 1) != 0;
+                            }
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        }
+                        case 0x55: // castore
+                            sp -= 3;
+                            ((char[]) so[sp])[si[sp + 1]] = (char) si[sp + 2];
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x56: // sastore
+                            sp -= 3;
+                            ((short[]) so[sp])[si[sp + 1]] = (short) si[sp + 2];
+                            so[sp] = null;
+                            pc++;
+                            break;
+                        case 0x57: // pop
+                            so[--sp] = null;
+                            pc++;
+                            break;
+                        case 0x58: // pop2
+                            sp -= 2;
+                            so[sp] = null;
+                            so[sp + 1] = null;
+                            pc++;
+                            break;
+                        case 0x59: // dup
+                            si[sp] = si[sp - 1];
+                            so[sp] = so[sp - 1];
+                            sp++;
+                            pc++;
+                            break;
+                        case 0x5a: // dup_x1: ..b a -> ..a b a
+                            si[sp] = si[sp - 1];
+                            so[sp] = so[sp - 1];
+                            si[sp - 1] = si[sp - 2];
+                            so[sp - 1] = so[sp - 2];
+                            si[sp - 2] = si[sp];
+                            so[sp - 2] = so[sp];
+                            sp++;
+                            pc++;
+                            break;
+                        case 0x5b: // dup_x2: ..c b a -> ..a c b a
+                            si[sp] = si[sp - 1];
+                            so[sp] = so[sp - 1];
+                            si[sp - 1] = si[sp - 2];
+                            so[sp - 1] = so[sp - 2];
+                            si[sp - 2] = si[sp - 3];
+                            so[sp - 2] = so[sp - 3];
+                            si[sp - 3] = si[sp];
+                            so[sp - 3] = so[sp];
+                            sp++;
+                            pc++;
+                            break;
+                        case 0x5c: // dup2
+                            si[sp] = si[sp - 2];
+                            so[sp] = so[sp - 2];
+                            si[sp + 1] = si[sp - 1];
+                            so[sp + 1] = so[sp - 1];
+                            sp += 2;
+                            pc++;
+                            break;
+                        case 0x5d: { // dup2_x1: ..c b a -> ..b a c b a
+                            for (int i = 0; i < 3; i++) {
+                                si[sp + 1 - i] = si[sp - 1 - i];
+                                so[sp + 1 - i] = so[sp - 1 - i];
+                            }
+                            si[sp - 3] = si[sp];
+                            so[sp - 3] = so[sp];
+                            si[sp - 2] = si[sp + 1];
+                            so[sp - 2] = so[sp + 1];
+                            sp += 2;
+                            pc++;
+                            break;
+                        }
+                        case 0x5e: { // dup2_x2: ..d c b a -> ..b a d c b a
+                            for (int i = 0; i < 4; i++) {
+                                si[sp + 1 - i] = si[sp - 1 - i];
+                                so[sp + 1 - i] = so[sp - 1 - i];
+                            }
+                            si[sp - 4] = si[sp];
+                            so[sp - 4] = so[sp];
+                            si[sp - 3] = si[sp + 1];
+                            so[sp - 3] = so[sp + 1];
+                            sp += 2;
+                            pc++;
+                            break;
+                        }
+                        case 0x5f: { // swap
+                            int ti = si[sp - 1];
+                            Object to = so[sp - 1];
+                            si[sp - 1] = si[sp - 2];
+                            so[sp - 1] = so[sp - 2];
+                            si[sp - 2] = ti;
+                            so[sp - 2] = to;
+                            pc++;
+                            break;
+                        }
+                        case 0x60: sp--; si[sp - 1] += si[sp]; pc++; break; // iadd
+                        case 0x64: sp--; si[sp - 1] -= si[sp]; pc++; break; // isub
+                        case 0x68: sp--; si[sp - 1] *= si[sp]; pc++; break; // imul
+                        case 0x6c: sp--; si[sp - 1] /= si[sp]; pc++; break; // idiv
+                        case 0x70: sp--; si[sp - 1] %= si[sp]; pc++; break; // irem
+                        case 0x74: si[sp - 1] = -si[sp - 1]; pc++; break;   // ineg
+                        case 0x78: sp--; si[sp - 1] <<= si[sp]; pc++; break; // ishl
+                        case 0x7a: sp--; si[sp - 1] >>= si[sp]; pc++; break; // ishr
+                        case 0x7c: sp--; si[sp - 1] >>>= si[sp]; pc++; break; // iushr
+                        case 0x7e: sp--; si[sp - 1] &= si[sp]; pc++; break; // iand
+                        case 0x80: sp--; si[sp - 1] |= si[sp]; pc++; break; // ior
+                        case 0x82: sp--; si[sp - 1] ^= si[sp]; pc++; break; // ixor
+                        case 0x61: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) + getLong(si, sp)); pc++; break;
+                        case 0x65: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) - getLong(si, sp)); pc++; break;
+                        case 0x69: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) * getLong(si, sp)); pc++; break;
+                        case 0x6d: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) / getLong(si, sp)); pc++; break;
+                        case 0x71: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) % getLong(si, sp)); pc++; break;
+                        case 0x7f: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) & getLong(si, sp)); pc++; break;
+                        case 0x81: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) | getLong(si, sp)); pc++; break;
+                        case 0x83: sp -= 2; putLong(si, sp - 2, getLong(si, sp - 2) ^ getLong(si, sp)); pc++; break;
+                        case 0x75: putLong(si, sp - 2, -getLong(si, sp - 2)); pc++; break; // lneg
+                        case 0x79: sp--; putLong(si, sp - 2, getLong(si, sp - 2) << si[sp]); pc++; break;  // lshl
+                        case 0x7b: sp--; putLong(si, sp - 2, getLong(si, sp - 2) >> si[sp]); pc++; break;  // lshr
+                        case 0x7d: sp--; putLong(si, sp - 2, getLong(si, sp - 2) >>> si[sp]); pc++; break; // lushr
+                        case 0x62: sp--; si[sp - 1] = Float.floatToIntBits(getF(si, sp - 1) + getF(si, sp)); pc++; break;
+                        case 0x66: sp--; si[sp - 1] = Float.floatToIntBits(getF(si, sp - 1) - getF(si, sp)); pc++; break;
+                        case 0x6a: sp--; si[sp - 1] = Float.floatToIntBits(getF(si, sp - 1) * getF(si, sp)); pc++; break;
+                        case 0x6e: sp--; si[sp - 1] = Float.floatToIntBits(getF(si, sp - 1) / getF(si, sp)); pc++; break;
+                        case 0x72: sp--; si[sp - 1] = Float.floatToIntBits(getF(si, sp - 1) % getF(si, sp)); pc++; break;
+                        case 0x76: si[sp - 1] = Float.floatToIntBits(-getF(si, sp - 1)); pc++; break; // fneg
+                        case 0x63: sp -= 2; putD(si, sp - 2, getD(si, sp - 2) + getD(si, sp)); pc++; break;
+                        case 0x67: sp -= 2; putD(si, sp - 2, getD(si, sp - 2) - getD(si, sp)); pc++; break;
+                        case 0x6b: sp -= 2; putD(si, sp - 2, getD(si, sp - 2) * getD(si, sp)); pc++; break;
+                        case 0x6f: sp -= 2; putD(si, sp - 2, getD(si, sp - 2) / getD(si, sp)); pc++; break;
+                        case 0x73: sp -= 2; putD(si, sp - 2, getD(si, sp - 2) % getD(si, sp)); pc++; break;
+                        case 0x77: putD(si, sp - 2, -getD(si, sp - 2)); pc++; break; // dneg
+                        case 0x84: // iinc
+                            li[code[pc + 1] & 0xFF] += code[pc + 2];
+                            pc += 3;
+                            break;
+                        case 0x85: // i2l
+                            putLong(si, sp - 1, si[sp - 1]);
+                            sp++;
+                            pc++;
+                            break;
+                        case 0x86: si[sp - 1] = Float.floatToIntBits(si[sp - 1]); pc++; break; // i2f
+                        case 0x87: putD(si, sp - 1, si[sp - 1]); sp++; pc++; break; // i2d
+                        case 0x88: sp--; si[sp - 1] = (int) getLong(si, sp - 1); pc++; break; // l2i
+                        case 0x89: { // l2f
+                            float v = getLong(si, sp - 2);
+                            sp--;
+                            si[sp - 1] = Float.floatToIntBits(v);
+                            pc++;
+                            break;
+                        }
+                        case 0x8a: putD(si, sp - 2, getLong(si, sp - 2)); pc++; break; // l2d
+                        case 0x8b: si[sp - 1] = (int) getF(si, sp - 1); pc++; break; // f2i
+                        case 0x8c: putLong(si, sp - 1, (long) getF(si, sp - 1)); sp++; pc++; break; // f2l
+                        case 0x8d: putD(si, sp - 1, getF(si, sp - 1)); sp++; pc++; break; // f2d
+                        case 0x8e: { // d2i
+                            int v = (int) getD(si, sp - 2);
+                            sp--;
+                            si[sp - 1] = v;
+                            pc++;
+                            break;
+                        }
+                        case 0x8f: putLong(si, sp - 2, (long) getD(si, sp - 2)); pc++; break; // d2l
+                        case 0x90: { // d2f
+                            float v = (float) getD(si, sp - 2);
+                            sp--;
+                            si[sp - 1] = Float.floatToIntBits(v);
+                            pc++;
+                            break;
+                        }
+                        case 0x91: si[sp - 1] = (byte) si[sp - 1]; pc++; break;  // i2b
+                        case 0x92: si[sp - 1] = (char) si[sp - 1]; pc++; break;  // i2c
+                        case 0x93: si[sp - 1] = (short) si[sp - 1]; pc++; break; // i2s
+                        case 0x94: { // lcmp
+                            long b = getLong(si, sp - 2);
+                            long a = getLong(si, sp - 4);
+                            sp -= 3;
+                            si[sp - 1] = a > b ? 1 : a == b ? 0 : -1;
+                            pc++;
+                            break;
+                        }
+                        case 0x95: sp--; si[sp - 1] = fcmp(getF(si, sp - 1), getF(si, sp), -1); pc++; break;
+                        case 0x96: sp--; si[sp - 1] = fcmp(getF(si, sp - 1), getF(si, sp), 1); pc++; break;
+                        case 0x97: case 0x98: { // dcmpl dcmpg
+                            double b = getD(si, sp - 2);
+                            double a = getD(si, sp - 4);
+                            int nan = (code[pc] & 0xFF) == 0x97 ? -1 : 1;
+                            sp -= 3;
+                            si[sp - 1] = dcmp(a, b, nan);
+                            pc++;
+                            break;
+                        }
+                        // условные переходы: смещение = (code[pc+1] << 8) | code[pc+2]
+                        case 0x99: pc += si[--sp] == 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9a: pc += si[--sp] != 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9b: pc += si[--sp] < 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9c: pc += si[--sp] >= 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9d: pc += si[--sp] > 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9e: pc += si[--sp] <= 0 ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0x9f: sp -= 2; pc += si[sp] == si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa0: sp -= 2; pc += si[sp] != si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa1: sp -= 2; pc += si[sp] < si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa2: sp -= 2; pc += si[sp] >= si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa3: sp -= 2; pc += si[sp] > si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa4: sp -= 2; pc += si[sp] <= si[sp + 1] ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3; break;
+                        case 0xa5: case 0xa6: { // if_acmpeq, if_acmpne
+                            sp -= 2;
+                            boolean eq = so[sp] == so[sp + 1];
+                            so[sp] = null;
+                            so[sp + 1] = null;
+                            pc += (eq == ((code[pc] & 0xFF) == 0xa5)) ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3;
+                            break;
+                        }
+                        case 0xa7: // goto
+                            pc += (code[pc + 1] << 8) | (code[pc + 2] & 0xFF);
+                            break;
+                        case 0xa8: // jsr: адрес возврата - объект в стеке ссылок
+                            so[sp++] = new Integer(pc + 3);
+                            pc += (code[pc + 1] << 8) | (code[pc + 2] & 0xFF);
+                            break;
+                        case 0xa9: // ret
+                            pc = ((Integer) lo[code[pc + 1] & 0xFF]).intValue();
+                            break;
+                        case 0xaa: { // tableswitch
+                            int p = (pc + 4) & ~3;
+                            int v = si[--sp];
+                            int lowV = s32(code, p + 4);
+                            int highV = s32(code, p + 8);
+                            pc += (v < lowV || v > highV) ? s32(code, p) : s32(code, p + 12 + 4 * (v - lowV));
+                            break;
+                        }
+                        case 0xab: { // lookupswitch
+                            int p = (pc + 4) & ~3;
+                            int v = si[--sp];
+                            int n = s32(code, p + 4);
+                            int off = s32(code, p);
+                            for (int i = 0; i < n; i++) {
+                                if (s32(code, p + 8 + 8 * i) == v) {
+                                    off = s32(code, p + 12 + 8 * i);
+                                    break;
+                                }
+                            }
+                            pc += off;
+                            break;
+                        }
+                        case 0xac: case 0xae: // ireturn, freturn
+                            ri = si[sp - 1];
+                            return;
+                        case 0xad: case 0xaf: // lreturn, dreturn
+                            rl = getLong(si, sp - 2);
+                            return;
+                        case 0xb0: // areturn
+                            ro = so[sp - 1];
+                            return;
+                        case 0xb1: // return
+                            return;
+                        case 0xb2: { // getstatic
+                            FRef f = fref(cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF), true);
+                            if (f.hostId == -2) {
+                                so[sp++] = out;
+                            } else if (f.hostId >= 0) {
+                                setResult(f.kind, callBridge(f.hostId, null, null));
+                                sp = pushResult(f.kind, si, so, sp);
+                            } else {
+                                VmClass o = f.owner;
+                                if (!o.initStarted) {
+                                    initClass(o);
+                                }
+                                if (f.kind == 'A') {
+                                    so[sp++] = o.sO[f.slot];
+                                } else {
+                                    si[sp++] = o.sI[f.slot];
+                                    if (f.kind == 'J' || f.kind == 'D') {
+                                        si[sp++] = o.sI[f.slot + 1];
+                                    }
+                                }
+                            }
+                            pc += 3;
+                            break;
+                        }
+                        case 0xb3: { // putstatic
+                            FRef f = fref(cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF), true);
+                            if (f.hostId != -1) {
+                                throw new RuntimeException("Запись в статическое поле API не поддерживается");
+                            }
+                            VmClass o = f.owner;
+                            if (!o.initStarted) {
+                                initClass(o);
+                            }
+                            if (f.kind == 'A') {
+                                o.sO[f.slot] = so[--sp];
+                                so[sp] = null;
+                            } else if (f.kind == 'J' || f.kind == 'D') {
+                                sp -= 2;
+                                o.sI[f.slot] = si[sp];
+                                o.sI[f.slot + 1] = si[sp + 1];
+                            } else {
+                                o.sI[f.slot] = si[--sp];
+                            }
+                            pc += 3;
+                            break;
+                        }
+                        case 0xb4: { // getfield
+                            FRef f = fref(cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF), false);
+                            VmObject o = (VmObject) so[sp - 1];
+                            if (o == null) {
+                                throw new NullPointerException("getfield");
+                            }
+                            if (f.kind == 'A') {
+                                so[sp - 1] = o.fo[f.slot];
+                            } else {
+                                so[sp - 1] = null;
+                                si[sp - 1] = o.fi[f.slot];
+                                if (f.kind == 'J' || f.kind == 'D') {
+                                    si[sp++] = o.fi[f.slot + 1];
+                                }
+                            }
+                            pc += 3;
+                            break;
+                        }
+                        case 0xb5: { // putfield
+                            FRef f = fref(cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF), false);
+                            if (f.kind == 'A') {
+                                sp -= 2;
+                                ((VmObject) so[sp]).fo[f.slot] = so[sp + 1];
+                                so[sp + 1] = null;
+                            } else if (f.kind == 'J' || f.kind == 'D') {
+                                sp -= 3;
+                                VmObject o = (VmObject) so[sp];
+                                o.fi[f.slot] = si[sp + 1];
+                                o.fi[f.slot + 1] = si[sp + 2];
+                            } else {
+                                sp -= 2;
+                                ((VmObject) so[sp]).fi[f.slot] = si[sp + 1];
+                            }
+                            so[sp] = null;
+                            pc += 3;
+                            break;
+                        }
+                        case 0xb6: case 0xb7: case 0xb8: // invokevirtual, invokespecial, invokestatic
+                            sp = invoke(code[pc] & 0xFF, cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF),
+                                    si, so, sp, li, lo);
+                            pc += 3;
+                            break;
+                        case 0xb9: // invokeinterface
+                            sp = invoke(0xb9, cls, ((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF),
+                                    si, so, sp, li, lo);
+                            pc += 5;
+                            break;
+                        case 0xbb: { // new
+                            String cn = cls.className(((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF));
+                            if (isUser(cn)) {
+                                VmClass c = load(cn);
+                                initClass(c);
+                                so[sp++] = new VmObject(c, this);
+                            } else {
+                                so[sp++] = new Uninit(cn);
+                            }
+                            pc += 3;
+                            break;
+                        }
+                        case 0xbc: { // newarray
+                            int n = si[sp - 1];
+                            if (n < 0) {
+                                throw new NegativeArraySizeException();
+                            }
+                            Object a;
+                            switch (code[pc + 1]) {
+                                case 4: a = new boolean[n]; break;
+                                case 5: a = new char[n]; break;
+                                case 6: a = new float[n]; break;
+                                case 7: a = new double[n]; break;
+                                case 8: a = new byte[n]; break;
+                                case 9: a = new short[n]; break;
+                                case 10: a = new int[n]; break;
+                                default: a = new long[n]; break;
+                            }
+                            so[sp - 1] = a;
+                            pc += 2;
+                            break;
+                        }
+                        case 0xbd: // anewarray
+                            so[sp - 1] = newRefArray(cls.className(((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF)),
+                                    si[sp - 1]);
+                            pc += 3;
+                            break;
+                        case 0xbe: // arraylength
+                            si[sp - 1] = arrayLength(so[sp - 1]);
+                            so[sp - 1] = null;
+                            pc++;
+                            break;
+                        case 0xbf: { // athrow
+                            Object e = so[sp - 1];
+                            if (e == null) {
+                                throw new NullPointerException("throw null");
+                            }
+                            if (e instanceof Throwable) {
+                                throw (Throwable) e;
+                            }
+                            throw new VmThrow(e);
+                        }
+                        case 0xc0: { // checkcast
+                            Object o = so[sp - 1];
+                            if (o != null) {
+                                String cn = cls.className(((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF));
+                                if (!instanceOf(o, cn)) {
+                                    throw new ClassCastException(cn.replace('/', '.'));
+                                }
+                            }
+                            pc += 3;
+                            break;
+                        }
+                        case 0xc1: { // instanceof
+                            Object o = so[sp - 1];
+                            si[sp - 1] = instanceOf(o, cls.className(((code[pc + 1] & 0xFF) << 8)
+                                    | (code[pc + 2] & 0xFF))) ? 1 : 0;
+                            so[sp - 1] = null;
+                            pc += 3;
+                            break;
+                        }
+                        case 0xc2: case 0xc3: // monitorenter, monitorexit
+                            so[--sp] = null;
+                            pc++;
+                            break;
+                        case 0xc4: { // wide
+                            int wop = code[pc + 1] & 0xFF;
+                            int k = ((code[pc + 2] & 0xFF) << 8) | (code[pc + 3] & 0xFF);
+                            switch (wop) {
+                                case 0x15: case 0x17:
+                                    si[sp++] = li[k];
+                                    break;
+                                case 0x19:
+                                    so[sp++] = lo[k];
+                                    break;
+                                case 0x16: case 0x18:
+                                    si[sp] = li[k];
+                                    si[sp + 1] = li[k + 1];
+                                    sp += 2;
+                                    break;
+                                case 0x36: case 0x38:
+                                    li[k] = si[--sp];
+                                    break;
+                                case 0x3a:
+                                    lo[k] = so[--sp];
+                                    so[sp] = null;
+                                    break;
+                                case 0x37: case 0x39:
+                                    sp -= 2;
+                                    li[k] = si[sp];
+                                    li[k + 1] = si[sp + 1];
+                                    break;
+                                case 0x84:
+                                    li[k] += (code[pc + 4] << 8) | (code[pc + 5] & 0xFF);
+                                    pc += 2;
+                                    break;
+                                case 0xa9:
+                                    pc = ((Integer) lo[k]).intValue() - 4;
+                                    break;
+                                default:
+                                    throw new RuntimeException("wide " + wop);
+                            }
+                            pc += 4;
+                            break;
+                        }
+                        case 0xc5: { // multianewarray
+                            String desc = cls.className(((code[pc + 1] & 0xFF) << 8) | (code[pc + 2] & 0xFF));
+                            int dims = code[pc + 3] & 0xFF;
+                            int[] d = new int[dims];
+                            for (int i = 0; i < dims; i++) {
+                                d[i] = si[sp - dims + i];
+                                if (d[i] < 0) {
+                                    throw new NegativeArraySizeException();
+                                }
+                            }
+                            sp -= dims;
+                            so[sp++] = multiArray(desc, d, 0);
+                            pc += 4;
+                            break;
+                        }
+                        case 0xc6: { // ifnull
+                            Object o = so[--sp];
+                            so[sp] = null;
+                            pc += o == null ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3;
+                            break;
+                        }
+                        case 0xc7: { // ifnonnull
+                            Object o = so[--sp];
+                            so[sp] = null;
+                            pc += o != null ? (code[pc + 1] << 8) | (code[pc + 2] & 0xFF) : 3;
+                            break;
+                        }
+                        case 0xc8: // goto_w
+                            pc += s32(code, pc + 1);
+                            break;
+                        case 0xc9: // jsr_w
+                            so[sp++] = new Integer(pc + 5);
+                            pc += s32(code, pc + 1);
+                            break;
+                        default:
+                            throw new RuntimeException("неизвестная инструкция " + (code[pc] & 0xFF) + " в "
+                                    + cls.name + "." + m.name);
+                    }
+                }
+            } catch (Throwable t) {
+                Object exc = t instanceof VmThrow ? ((VmThrow) t).exc : t;
+                int h = findHandler(m, pc, exc);
+                if (h < 0) {
+                    throw t;
+                }
+                for (int i = 0; i < so.length; i++) {
+                    so[i] = null;
+                }
+                so[0] = exc;
+                sp = 1;
+                pc = h;
+            }
+        }
+    }
+}

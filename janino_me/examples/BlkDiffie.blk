@@ -1,0 +1,48 @@
+BLOCKS TEXT 1
+0|main
+1|note|Обмен ключами Диффи-Хеллмана (Асимметричная криптография)
+1|note|Открыто: p=23, gen=5. Секреты: Алиса=6, Боб=15
+1|set|p|23
+1|set|gen|5
+1|set|secA|6
+1|set|secB|15
+1|note|1. Алиса считает открытое A = gen^secA mod p
+1|set|pubA|1
+1|set|base|gen % p
+1|set|exp|secA
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|pubA|(pubA * base) % p
+2|set|base|(base * base) % p
+2|set|exp|exp / 2
+1|note|2. Боб считает открытое B = gen^secB mod p
+1|set|pubB|1
+1|set|base|gen % p
+1|set|exp|secB
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|pubB|(pubB * base) % p
+2|set|base|(base * base) % p
+2|set|exp|exp / 2
+1|print|"Открыто по сети: A=" + pubA + ", B=" + pubB
+1|note|3. Алиса считает общий ключ K = B^secA mod p
+1|set|keyA|1
+1|set|base|pubB % p
+1|set|exp|secA
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|keyA|(keyA * base) % p
+2|set|base|(base * base) % p
+2|set|exp|exp / 2
+1|note|4. Боб считает общий ключ K = A^secB mod p
+1|set|keyB|1
+1|set|base|pubA % p
+1|set|exp|secB
+1|while|exp > 0
+2|if|exp % 2 == 1
+3|set|keyB|(keyB * base) % p
+2|set|base|(base * base) % p
+2|set|exp|exp / 2
+1|print|"Ключ Алисы: " + keyA + ", ключ Боба: " + keyB
+1|if|keyA == keyB
+2|print|"СОВПАЛИ! Общий секрет K = " + keyA

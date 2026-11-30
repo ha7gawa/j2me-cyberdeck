@@ -1,0 +1,52 @@
+BLOCKS GAME 1
+0|start
+1|note|Пинг-понг: влево/вправо — ракетка, 5 — перезапуск
+1|set|px|W / 2 - 14
+1|set|x|W / 2
+1|set|y|30
+1|set|dx|2
+1|set|dy|2
+1|set|score|0
+1|set|best|0
+1|set|lives|3
+0|frame
+1|clear|0x000000
+1|keyif|LEFT
+2|if|px > 2
+3|add|px|-4
+1|keyif|RIGHT
+2|if|px < W - 30
+3|add|px|4
+1|if|lives > 0
+2|add|x|dx
+2|add|y|dy
+2|if|x < 5 \|\| x > W - 5
+3|set|dx|-dx
+3|tone|65|15
+2|if|y < 18
+3|set|dy|-dy
+3|tone|65|15
+2|if|y >= H - 18 && y <= H - 10 && dy > 0 && x >= px - 3 && x <= px + 31
+3|set|dy|-dy
+3|add|score|1
+3|if|score > best
+4|set|best|score
+3|tone|76|25
+2|if|y > H
+3|add|lives|-1
+3|set|x|W / 2
+3|set|y|30
+3|set|dy|2
+3|tone|48|80
+1|rect|px|H - 12|28|5|0x00C0C0
+1|circle|x|y|4|0xFFD000
+1|text|2|2|"счёт:" + score + " рек:" + best + " ж:" + lives|0xFFFFFF
+1|if|lives == 0
+2|text|14|H / 2|"КОНЕЦ! Жми 5"|0xFF0000
+0|key
+1|if|key == Canvas.KEY_NUM5 && lives == 0
+2|set|lives|3
+2|set|score|0
+2|set|x|W / 2
+2|set|y|30
+2|set|dy|2

@@ -1,0 +1,18 @@
+BLOCKS GAME 1
+0|start
+1|set|x|W / 2
+1|set|y|H / 2
+1|set|dx|3
+1|set|dy|2
+0|frame
+1|clear|0x203040
+1|add|x|dx
+1|add|y|dy
+1|if|x < 6 \|\| x > W - 6
+2|set|dx|-dx
+2|tone|72|30
+1|if|y < 6 \|\| y > H - 6
+2|set|dy|-dy
+1|circle|x|y|6|0xFFD000
+1|text|2|2|"кадр " + frame|0xFFFFFF
+0|key

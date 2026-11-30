@@ -1,0 +1,35 @@
+BLOCKS TEXT 1
+0|main
+1|note|Полиномиальный хеш для таблиц (Алгоритмы 1 / Хеши)
+1|note|h = (h * 31 + код) % 1009 — быстрый, но НЕ криптостойкий
+1|set|mod|1009
+1|set|h1|0
+1|set|i|0
+1|while|i < 5
+2|set|code|65 + i
+2|set|h1|(h1 * 31 + code) % mod
+2|add|i|1
+1|print|"Хеш ABCDE (65..69) = " + h1
+1|note|Меняем последнюю букву E(69) -> F(70): разница всего +1!
+1|set|h2|0
+1|set|i|0
+1|while|i < 5
+2|set|code|65 + i
+2|if|i == 4
+3|add|code|1
+2|set|h2|(h2 * 31 + code) % mod
+2|add|i|1
+1|print|"Хеш ABCDF (65..68,70) = " + h2
+1|print|"Разница h2 - h1 = " + (h2 - h1) + " (нет лавинного эффекта!)"
+1|note|А если к 4-й букве +1 и к 5-й -31 -> КОЛЛИЗИЯ!
+1|set|h3|0
+1|set|i|0
+1|while|i < 5
+2|set|code|65 + i
+2|if|i == 3
+3|add|code|1
+2|if|i == 4
+3|add|code|-31
+2|set|h3|(h3 * 31 + code) % mod
+2|add|i|1
+1|print|"Коллизия (D+1, E-31): h3 = " + h3 + " == h1!"

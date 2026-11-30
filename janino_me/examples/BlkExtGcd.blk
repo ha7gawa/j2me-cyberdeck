@@ -1,0 +1,28 @@
+BLOCKS TEXT 1
+0|main
+1|note|Расширенный Евклид: ищем секретный ключ d = e^-1 mod phi (RSA)
+1|note|Для e=7, phi=120 должно получиться d=103 (7 * 103 mod 120 = 1)
+1|set|e|7
+1|set|phi|120
+1|set|oldR|phi
+1|set|r|e
+1|set|oldS|0
+1|set|s|1
+1|set|step|0
+1|print|"Ищем обратный к e=" + e + " по модулю phi=" + phi
+1|while|r != 0
+2|add|step|1
+2|set|q|oldR / r
+2|set|tmp|oldR - q * r
+2|set|oldR|r
+2|set|r|tmp
+2|set|tmp|oldS - q * s
+2|set|oldS|s
+2|set|s|tmp
+2|print|"шаг " + step + ": q=" + q + " r=" + oldR + " s=" + oldS
+1|set|d|oldS
+1|while|d < 0
+2|add|d|phi
+1|set|check|(e * d) % phi
+1|print|"НОД = " + oldR + ", обратный d = " + d
+1|print|"Проверка: " + e + " * " + d + " mod " + phi + " = " + check

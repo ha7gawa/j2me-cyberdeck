@@ -1,0 +1,31 @@
+BLOCKS TEXT 1
+0|main
+1|note|Простые числа до lim и разложение на множители
+1|note|Проверка делителей только до d * d <= n
+1|set|lim|50
+1|set|cnt|0
+1|set|n|2
+1|print|"Простые до " + lim + ":"
+1|while|n <= lim
+2|set|prime|1
+2|set|d|2
+2|while|d * d <= n && prime == 1
+3|if|n % d == 0
+4|set|prime|0
+3|add|d|1
+2|if|prime == 1
+3|add|cnt|1
+3|print|n
+2|add|n|1
+1|print|"Всего простых: " + cnt
+1|note|Разложение числа 360 на простые множители
+1|set|num|360
+1|print|"Множители " + num + ":"
+1|set|d|2
+1|while|d * d <= num
+2|while|num % d == 0
+3|print|"  * " + d
+3|set|num|num / d
+2|add|d|1
+1|if|num > 1
+2|print|"  * " + num

@@ -47,7 +47,18 @@ All 10 games in `Games.jar` (`831 KB`, zero PNG assets) share strict performance
 
 ---
 
-## 4. Real-Hardware Nokia Series 40 Quirks Discovered
+## 4. On-Device Java Compiler & Custom JVM (`janino_me/`)
+
+CLDC 1.1 / MIDP 2.0 explicitly prohibits dynamic class loading (`ClassLoader.defineClass()` does not exist) and unsigned MIDlets cannot install newly built `.jar` files on Series 40. To make real on-phone Java development possible, **`JME Javac`** combines four layers inside a single ~541 KB MIDlet:
+
+1. **On-Device Java Compiler (`jmec.JmeCompiler`):** A CLDC 1.1 adaptation of Janino that compiles `.java` source code directly into standard JVM `.class` bytecode against bundled API `.clazz` stubs (`CLDC 1.1`, `MIDP 2.0`, `JSR-75`).
+2. **Custom JVM Bytecode Interpreter (`jmevm.Vm`):** A self-contained Java bytecode VM written in Java ME (~2,000 lines) supporting class loading, static initialization, virtual/interface dispatch, exceptions, threads (with a lightweight GIL), and full `MIDlet` lifecycle execution (`startMidlet`, `Canvas.paint`, `keyPressed` callbacks).
+3. **Auto-Generated Native Bridge (`tools/gen_bridge.py` -> `bridge.bin`):** Bridges bytecode calls from guest classes to real handset `CLDC`/`MIDP` classes (`Display`, `Canvas`, `Graphics`, `Form`, `RecordStore`, etc.) without Java reflection (which CLDC 1.1 lacks).
+4. **Keypad Code Editor & Visual Block Builder (`.blk`):** Edit `.java` with code snippets or build programs visually from blocks, run them immediately inside `jmevm.Vm`, or package standalone `.jar`/`.jad` files to the microSD card via JSR-75.
+
+---
+
+## 5. Real-Hardware Nokia Series 40 Quirks Discovered
 
 - **JSR-75 SD Card Writes:** Writing large buffers in a single `OutputStream.write()` call fails or corrupts files on Nokia 3109c. `TgMediaImpl.openCardSave` writes strictly in **512-byte chunks with `flush()`**.
 - **Single Watchdog Thread:** Creating repeated `java.util.Timer` instances leaks native references (`KNIEXT_NewGlobalRef failed`) on S40; `GwUi` uses a single sleeping background watchdog thread.

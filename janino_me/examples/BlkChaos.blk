@@ -1,0 +1,34 @@
+BLOCKS GAME 1
+0|start
+1|note|Игра в хаос: треугольник Серпинского без массивов!
+1|note|Точка прыгает на середину к случайной вершине. 5 — очистить
+1|clear|0x000000
+1|set|x|W / 2
+1|set|y|H / 2
+1|set|pts|0
+1|set|reset|0
+0|frame
+1|if|reset == 1
+2|clear|0x000000
+2|set|pts|0
+2|set|reset|0
+1|repeat|25
+2|set|v|rnd(1, 3)
+2|if|v == 1
+3|set|x|(x + W / 2) / 2
+3|set|y|(y + 18) / 2
+3|rect|x|y|2|2|0x00C0C0
+2|if|v == 2
+3|set|x|(x + 6) / 2
+3|set|y|(y + H - 8) / 2
+3|rect|x|y|2|2|0x2060FF
+2|if|v == 3
+3|set|x|(x + W - 6) / 2
+3|set|y|(y + H - 8) / 2
+3|rect|x|y|2|2|0x00C000
+2|add|pts|1
+1|rect|0|0|W|14|0x000000
+1|text|2|2|"Серпинский: " + pts + " (5)"|0xFFFFFF
+0|key
+1|if|key == Canvas.KEY_NUM5
+2|set|reset|1

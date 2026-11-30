@@ -1,0 +1,16 @@
+BLOCKS TEXT 1
+0|main
+1|note|Динамическое программирование: лесенка и Фибоначчи
+1|note|Способов пройти n ступенек шагом 1 или 2 (O(1) памяти)
+1|set|n|12
+1|set|prev|1
+1|set|cur|1
+1|set|i|2
+1|print|"Ступенек 1: 1 способ"
+1|while|i <= n
+2|set|nxt|prev + cur
+2|set|prev|cur
+2|set|cur|nxt
+2|print|"Ступенек " + i + ": " + cur + " (отн. " + (cur * 100 / prev) + "%)"
+2|add|i|1
+1|print|"Итого для " + n + " ступенек: " + cur

@@ -130,6 +130,8 @@ public class JavacMidlet extends MIDlet implements CommandListener, CodeView.Hos
             {"HuffDemo", "Сжатие: Хаффман + LZ77"},
             {"XorNet", "ИИ: нейросеть XOR (backprop)"},
             {"RaceDemo", "ОС: гонка потоков и synchronized"},
+            {"MeshDht", "Mesh: Flooding, Kademlia, DTN"},
+            {"MeshSim", "Mesh-симулятор: волна и обход"},
         },
         {
             {"Lesson1", "Урок 1: основы Java"},

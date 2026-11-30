@@ -122,7 +122,7 @@ public class AllExamplesTest {
             }
         }
 
-        String[] newJava = {"AlgSort", "StructDemo", "AlgGraph", "RleDemo", "HuffDemo", "XorNet", "RaceDemo"};
+        String[] newJava = {"AlgSort", "StructDemo", "AlgGraph", "RleDemo", "HuffDemo", "XorNet", "RaceDemo", "MeshDht"};
         for (int i = 0; i < newJava.length; i++) {
             String name = newJava[i];
             String src = readUtf8(new File(dir, name + ".java"));
@@ -135,7 +135,7 @@ public class AllExamplesTest {
             System.out.print(printed);
         }
         // MIDlet-примеры компилируем (без запуска UI на ПК)
-        String[] midletJava = {"MazeView"};
+        String[] midletJava = {"MazeView", "MeshSim"};
         for (int i = 0; i < midletJava.length; i++) {
             String name = midletJava[i];
             String src = readUtf8(new File(dir, name + ".java"));

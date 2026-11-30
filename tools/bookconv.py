@@ -161,28 +161,39 @@ def rst_inline(s):
     s = re.sub(r':sub:`([^`]*)`', r'_\1', s)
     s = re.sub(r':[a-z]+:`([^`]*)`', r'\1', s)
     s = re.sub(r'``([^`]+)``', r'\1', s)
-    s = re.sub(r'`([^`<]*?)\s*<([^`>]*)>`__?', r'\1 (\2)', s)
+    s = re.sub(r'`([^`<]*?)\s*<([^`>]*)>`__?',
+               lambda m: ('%s (%s)' % (m.group(1), m.group(2))) if m.group(1).strip() else m.group(2), s)
     s = re.sub(r'`([^`]*)`__?', r'\1', s)
     s = re.sub(r'\[#[^\]]*\]_', '', s)
     s = re.sub(r'\[([A-Za-z0-9-]+)\]_', r'[\1]', s)
     s = re.sub(r'\*\*([^*]+)\*\*', r'\1', s)
     s = re.sub(r'(?<![\w*])\*([^*\s][^*]*?)\*(?![\w*])', r'\1', s)
     s = re.sub(r'(\w)_(?=[\s.,;:)]|$)', r'\1', s)
-    s = s.replace(BS + ' ', '').replace(BS + BS, BS)
+    s = s.replace(BS + ' ', '').replace(BS + '*', '*').replace(BS + '_', '_').replace(BS + BS, BS)
     s = re.sub(r'[ ]{2,}', ' ', s)
     return norm(s)
 
 
-def collect_indented(lines, j):
+def collect_indented(lines, j, min_ind=0):
     body = []
     n = len(lines)
-    while j < n and (lines[j].strip() == '' or lines[j][:1] in (' ', '\t')):
-        body.append(lines[j])
-        j += 1
+    while j < n:
+        l = lines[j]
+        if l.strip() == '':
+            body.append(l)
+            j += 1
+        else:
+            exp_l = l.expandtabs(4)
+            if len(exp_l) - len(exp_l.lstrip(' ')) > min_ind:
+                body.append(l)
+                j += 1
+            else:
+                break
     while body and body[-1].strip() == '':
         body.pop()
-    ind = min((len(l) - len(l.lstrip()) for l in body if l.strip()), default=0)
-    return [l[ind:] if l.strip() else '' for l in body], j
+    exp = [l.expandtabs(4) for l in body]
+    ind = min((len(l) - len(l.lstrip(' ')) for l in exp if l.strip()), default=0)
+    return [l[ind:] if l.strip() else '' for l in exp], j
 
 
 def code_lines(body):
@@ -194,7 +205,8 @@ def code_lines(body):
     return out
 
 
-def rst_to_markup(text, levels=None):
+def rst_to_markup(text, levels=None, base_dir=None, label_admon=False):
+    import os
     lines = text.replace('\r', '').split('\n')
     levels = [] if levels is None else levels
     out = []
@@ -226,10 +238,11 @@ def rst_to_markup(text, levels=None):
             out.append('')
             i += 1
             continue
-        m = re.match(r'\.\.\s+([A-Za-z][\w:-]*)::\s*(.*)$', line)
+        m = re.match(r'^(\s*)\.\.\s+([A-Za-z][\w:-]*)::\s*(.*)$', line)
         if m:
-            name, arg = m.group(1), m.group(2)
-            body, i = collect_indented(lines, i + 1)
+            d_ind = len(m.group(1).expandtabs(4))
+            name, arg = m.group(2), m.group(3)
+            body, i = collect_indented(lines, i + 1, min_ind=d_ind)
             text_body = [l for l in body if not re.match(r'\s*:[\w-]+:', l)]
             if name == 'math':
                 eq = ([arg] if arg.strip() else []) + [l for l in text_body if l.strip()]
@@ -242,9 +255,17 @@ def rst_to_markup(text, levels=None):
             elif name in ('code', 'code-block', 'sourcecode', 'highlight'):
                 while text_body and not text_body[0].strip():
                     text_body.pop(0)
-                out.append('```')
-                out.extend(code_lines(text_body))
-                out.append('```')
+                if text_body:
+                    out.append('```')
+                    out.extend(code_lines(text_body))
+                    out.append('```')
+            elif name == 'literalinclude' and base_dir is not None and arg.strip():
+                fp = os.path.normpath(os.path.join(base_dir, arg.strip()))
+                if os.path.exists(fp):
+                    src_txt = open(fp, encoding='utf-8', errors='replace').read()
+                    code = expand_code(src_txt)
+                    if code:
+                        out += ['', '```'] + code + ['```', '']
             elif name in ('figure', 'subfigure', 'image', 'figmatrix'):
                 cap = ' '.join(l.strip() for l in text_body
                                if l.strip() and not l.strip().startswith('..'))
@@ -263,24 +284,57 @@ def rst_to_markup(text, levels=None):
                     out.append('- ' + rst_inline(term) + ': ' + rst_inline(' '.join(x for x in d if x)))
             elif name in ('note', 'warning', 'tip', 'important', 'attention', 'caution',
                           'admonition', 'seealso'):
-                out.append('> ' + rst_inline(' '.join(l.strip() for l in [arg] + text_body if l.strip())))
+                if label_admon:
+                    label = (arg.strip() if name == 'admonition' and arg.strip()
+                             else ('See also' if name == 'seealso' else name.capitalize()))
+                    inner_lines = ([arg.strip()] if arg.strip() and name != 'admonition' else []) + text_body
+                    sub = rst_to_markup('\n'.join(inner_lines), levels=list(levels),
+                                        base_dir=base_dir, label_admon=True)
+                    in_code = False
+                    first = True
+                    out.append('')
+                    for sl in sub:
+                        if sl.startswith('```'):
+                            in_code = not in_code
+                            out.append(sl)
+                        elif in_code:
+                            out.append(sl)
+                        elif sl.strip():
+                            clean_sl = sl[2:] if sl.startswith(('> ', '- ')) else sl.lstrip('# ')
+                            if first:
+                                out.append('> %s: %s' % (label, clean_sl))
+                                first = False
+                            else:
+                                out.append('> ' + clean_sl)
+                        else:
+                            out.append('')
+                    out.append('')
+                else:
+                    out.append('> ' + rst_inline(' '.join(l.strip() for l in [arg] + text_body if l.strip())))
             # toctree, raw, bibliography и прочее: пропускаем
             continue
-        if line.startswith('..'):
-            _, i = collect_indented(lines, i + 1)
+        if s.startswith('..'):
+            d_ind = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip(' '))
+            _, i = collect_indented(lines, i + 1, min_ind=d_ind)
             continue
         m = re.match(r'^(\s*)([*+-]|#\.|\d+[.)])\s+(.*)$', line)
         if m:
             ind = len(m.group(1)) + len(m.group(2)) + 1
-            parts = [m.group(3).strip()]
+            first_part = re.sub(r'^\|\s*', '', m.group(3).strip())
+            parts = [first_part] if first_part else []
             i += 1
             while i < n and lines[i].strip() and (len(lines[i]) - len(lines[i].lstrip())) >= ind:
-                parts.append(lines[i].strip())
+                if re.match(r'^\s*\.\.\s+[A-Za-z][\w:-]*::', lines[i]):
+                    break
+                p = re.sub(r'^\|\s*', '', lines[i].strip())
+                if p:
+                    parts.append(p)
                 i += 1
             item = rst_inline(' '.join(parts))
             if item.endswith('::'):
                 item = item[:-1]
-            out.append('- ' + item)
+            if item:
+                out.append('- ' + item)
             continue
         # абзац
         parts = []
@@ -288,9 +342,11 @@ def rst_to_markup(text, levels=None):
             nxt_is_adorn = i + 1 < n and is_adorn(lines[i + 1]) and not lines[i][:1].isspace()
             if parts and nxt_is_adorn:
                 break  # следующая строка это заголовок
-            if re.match(r'\.\.\s', lines[i]) or (parts and re.match(r'^([*+-]|#\.|\d+[.)])\s+', lines[i])):
+            if re.match(r'^\s*\.\.\s', lines[i]) or (parts and re.match(r'^([*+-]|#\.|\d+[.)])\s+', lines[i])):
                 break
-            parts.append(lines[i].strip())
+            p = re.sub(r'^\|\s*', '', lines[i].strip())
+            if p:
+                parts.append(p)
             i += 1
         para = ' '.join(parts)
         literal = para.endswith('::')
@@ -1011,7 +1067,7 @@ def split_chapter(title, lines):
     parts, cur, size = [], [], 0
     for b in blocks:
         bs = len(('\n'.join(b) + '\n').encode('utf-8'))
-        if cur and size + bs > MAX_CHAPTER_BYTES:
+        if cur and size + bs > MAX_CHAPTER_BYTES - 100:
             parts.append(cur)
             cur, size = [], 0
         cur.extend(b)
@@ -2498,6 +2554,553 @@ def build_embedded_book(repo, out):
     write_book(out, 'The Embedded Rust Book', 'Rust Embedded Working Group, MIT / Apache-2.0', sections)
 
 
+# ---------------------------------------------------------------- Reticulum Network Stack Manual
+
+def _rns_format_doc(doc):
+    """Форматирует Sphinx-docstring из RNS/*.py в чистую разметку ReadView."""
+    if not doc:
+        return []
+    lines = []
+    for l in doc.replace('\r', '').split('\n'):
+        m = re.match(r'^(\s*):(param|type|returns?|rtype|raises?)(?:\s+([^:]+))?:\s*(.*)$', l)
+        if m:
+            kind, name, rest = m.group(2), (m.group(3) or '').strip(), m.group(4).strip()
+            label = ('%s %s' % (kind, name)).strip()
+            lines.append('- %s: %s' % (label, rest) if rest else '- %s:' % label)
+        else:
+            lines.append(l)
+    return rst_to_markup('\n'.join(lines), label_admon=True)
+
+
+def _rns_format_args(fn_node):
+    """Форматирует аргументы функции из AST без self/cls."""
+    import ast
+    args = fn_node.args
+    parts = []
+    pos = list(args.posonlyargs) + list(args.args)
+    if pos and pos[0].arg in ('self', 'cls'):
+        pos = pos[1:]
+    n_def = len(args.defaults)
+    def_start = len(pos) - n_def
+    for idx, a in enumerate(pos):
+        s = a.arg
+        if idx >= def_start:
+            try:
+                s += '=' + ast.unparse(args.defaults[idx - def_start])
+            except Exception:
+                s += '=...'
+        parts.append(s)
+    if args.vararg:
+        parts.append('*' + args.vararg.arg)
+    for kw, kd in zip(args.kwonlyargs, args.kw_defaults):
+        s = kw.arg
+        if kd is not None:
+            try:
+                s += '=' + ast.unparse(kd)
+            except Exception:
+                s += '=...'
+        parts.append(s)
+    if args.kwarg:
+        parts.append('**' + args.kwarg.arg)
+    return ', '.join(parts)
+
+
+def _rns_api_chapters(repo):
+    """Извлекает API Reference из RNS/*.py по списку классов из docs/source/reference.rst."""
+    import ast
+    import os
+    rns_dir = os.path.join(repo, 'RNS')
+    classes = {}
+    if os.path.isdir(rns_dir):
+        for fn in sorted(os.listdir(rns_dir)):
+            if not fn.endswith('.py'):
+                continue
+            try:
+                tree = ast.parse(open(os.path.join(rns_dir, fn), encoding='utf-8', errors='replace').read())
+            except Exception:
+                continue
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    classes[node.name] = node
+
+    groups = [
+        ('API: Reticulum & Transport', [
+            ('Reticulum', None),
+            ('Transport', None),
+        ]),
+        ('API: Identity & Destination', [
+            ('Identity', None),
+            ('Destination', None),
+        ]),
+        ('API: Packet & Receipt', [
+            ('Packet', None),
+            ('PacketReceipt', None),
+        ]),
+        ('API: Link & RequestReceipt', [
+            ('Link', None),
+            ('RequestReceipt', None),
+        ]),
+        ('API: Resource', [
+            ('Resource', None),
+        ]),
+        ('API: Channel & Buffer', [
+            ('Channel', None),
+            ('MessageBase', None),
+            ('Buffer', None),
+            ('RawChannelReader', ['__init__', 'add_ready_callback', 'remove_ready_callback']),
+            ('RawChannelWriter', ['__init__']),
+        ]),
+    ]
+    out_chs = []
+    for title, specs in groups:
+        body = []
+        for cls_name, only_members in specs:
+            node = classes.get(cls_name)
+            if node is None:
+                continue
+            body += ['', '## RNS.' + cls_name, '']
+            cdoc = ast.get_docstring(node)
+            if cdoc:
+                body.extend(_rns_format_doc(cdoc))
+                body.append('')
+            for item in node.body:
+                if not isinstance(item, ast.FunctionDef):
+                    continue
+                if only_members is not None:
+                    if item.name not in only_members:
+                        continue
+                else:
+                    if item.name.startswith('_'):
+                        continue
+                mdoc = ast.get_docstring(item)
+                if not mdoc and only_members is None:
+                    continue
+                sig = '%s.%s(%s)' % (cls_name, item.name, _rns_format_args(item))
+                body += ['', '## ' + norm(sig), '']
+                if mdoc:
+                    body.extend(_rns_format_doc(mdoc))
+                    body.append('')
+        body = scrub_markup_lines(body)
+        if body:
+            out_chs.extend(chapters_of(title, body))
+    return out_chs
+
+
+def build_reticulum(repo, out):
+    """repo: клон markqvist/Reticulum (docs/source/*.rst + Examples/*.py + RNS/*.py)."""
+    import os
+    src_dir = os.path.join(repo, 'docs', 'source')
+    lic_path = os.path.join(src_dir, 'license.rst')
+    lic_lines = []
+    if os.path.exists(lic_path):
+        lic_lines = scrub_markup_lines(rst_to_markup(
+            open(lic_path, encoding='utf-8', errors='replace').read(),
+            base_dir=src_dir, label_admon=True,
+        ))
+        # Убираем верхний # заголовок лицензии, чтобы встроить в About
+        lic_lines = [l for l in lic_lines if not l.startswith('# ')]
+
+    about = [
+        '# About this book', '',
+        'Reticulum Network Stack Manual by Mark Qvist (github.com/markqvist/Reticulum).', '',
+        'Reticulum is a cryptography-based networking stack for building unstoppable local and wide-area '
+        'mesh networks with readily available hardware over LoRa, packet radio, WiFi, Ethernet, serial, '
+        'TCP/UDP, and I2P - with zero IP dependency and end-to-end encryption by default.', '',
+        'Includes the complete manual, full Python code examples from Examples/, and RNS API Reference '
+        'extracted from RNS/*.py. Images replaced by captions; code indentation halved.', '',
+        '## Reticulum License', '',
+    ] + lic_lines
+
+    plan = [
+        ('Introduction & Architecture', ['whatis', 'gettingstartedfast', 'zen', 'understanding']),
+        ('Operations & Networking', ['using', 'hardware', 'interfaces', 'networks', 'protecting']),
+        ('Ecosystem & Workflows', ['software', 'distributed', 'git']),
+        ('Code Examples', ['examples']),
+    ]
+
+    sections = [('About', [('About this book', '\n'.join(tidy(about)) + '\n')])]
+    for sec_name, files in plan:
+        chs = []
+        for fn in files:
+            fp = os.path.join(src_dir, fn + '.rst')
+            if not os.path.exists(fp):
+                continue
+            raw = open(fp, encoding='utf-8', errors='replace').read()
+            raw_lines = rst_to_markup(raw, base_dir=src_dir, label_admon=True)
+            parsed = chapters_from(raw_lines)
+            if not parsed:
+                body = scrub_markup_lines(raw_lines)
+                if body:
+                    chs.extend(chapters_of(fn.replace('_', ' ').title(), body))
+            else:
+                for title, cbody in parsed:
+                    # Убираем дублирующий # заголовок внутри тела перед scrub + chapters_of
+                    inner = cbody[1:] if cbody and cbody[0].startswith('# ') else cbody
+                    inner = scrub_markup_lines(inner)
+                    if inner:
+                        chs.extend(chapters_of(title, inner))
+        if chs:
+            sections.append((sec_name, chs))
+
+    api_chs = _rns_api_chapters(repo)
+    if api_chs:
+        sections.append(('API Reference', api_chs))
+
+    write_book(out, 'Reticulum Network Stack Manual',
+               'Mark Qvist, Reticulum License (github.com/markqvist/Reticulum)', sections)
+
+
+# ---------------------------------------------------------------- Meshtastic Official Docs
+
+def _strip_balanced_jsx_tag(text, tag_names):
+    """Удаляет открывающие/самозакрывающиеся JSX-теги с балансом фигурных скобок {...}."""
+    out = []
+    i = 0
+    n = len(text)
+    pat = re.compile(r'<(' + '|'.join(tag_names) + r')(?=[\s/>])')
+    while i < n:
+        if text[i] == '<':
+            m = pat.match(text, i)
+            if m:
+                j = m.end()
+                brace = 0
+                quote = None
+                while j < n:
+                    ch = text[j]
+                    if quote:
+                        if ch == '\\' and j + 1 < n:
+                            j += 2
+                            continue
+                        if ch == quote:
+                            quote = None
+                        j += 1
+                        continue
+                    if ch in ('"', "'", '`'):
+                        quote = ch
+                    elif ch == '{':
+                        brace += 1
+                    elif ch == '}' and brace > 0:
+                        brace -= 1
+                    elif ch == '>' and brace == 0:
+                        j += 1
+                        break
+                    j += 1
+                tag_src = text[i:j]
+                tname = m.group(1)
+                if tname == 'TabItem':
+                    lm = re.search(r'\blabel\s*=\s*"([^"]+)"', tag_src)
+                    if lm:
+                        # Проверяем, нет ли сразу заголовка внутри TabItem
+                        rest = text[j:].lstrip()
+                        if not rest.startswith('#'):
+                            out.append('\n\n### ' + lm.group(1).strip() + '\n\n')
+                elif tname == 'Admonition':
+                    tm = re.search(r'\btitle\s*=\s*"([^"]+)"', tag_src)
+                    km = re.search(r'\btype\s*=\s*"([^"]+)"', tag_src)
+                    lbl = (tm.group(1) if tm else (km.group(1).capitalize() if km else 'Note'))
+                    out.append('\n\n> ' + lbl + ':\n\n')
+                elif tname == 'ThemedImage':
+                    am = re.search(r'\balt\s*=\s*"([^"]+)"', tag_src)
+                    if am and am.group(1).strip():
+                        out.append('\n\n> [Figure: ' + am.group(1).strip() + ']\n\n')
+                i = j
+                continue
+        out.append(text[i])
+        i += 1
+    return ''.join(out)
+
+
+def _expand_meshtastic_faq(raw):
+    """Разворачивает export const Faq = { ... } и <FaqAccordion rows={Faq.key} /> в Markdown."""
+    m_start = re.search(r'^export\s+const\s+Faq\s*=\s*\{', raw, re.M)
+    if not m_start:
+        return raw
+    end_idx = raw.find('\n};\n', m_start.start())
+    if end_idx < 0:
+        return raw
+    block = raw[m_start.end():end_idx]
+    rest = raw[:m_start.start()] + raw[end_idx + 4:]
+
+    # Разбираем секции Faq: key: [ { title: "...", content: `...` }, ... ]
+    groups = {}
+    cur_key = None
+    for gm in re.finditer(r'^\s{2}(\w+)\s*:\s*\[(.*?)^\s{2}\],?', block, re.M | re.S):
+        cur_key = gm.group(1)
+        items = []
+        body = gm.group(2)
+        for im in re.finditer(
+            r'title\s*:\s*(?:"((?:[^"\\]|\\.)*)"|`([^`]*)`)\s*,\s*content\s*:\s*(?:"((?:[^"\\]|\\.)*)"|`([^`]*)`)',
+            body, re.S,
+        ):
+            q = (im.group(1) if im.group(1) is not None else im.group(2) or '').strip()
+            a = (im.group(3) if im.group(3) is not None else im.group(4) or '').strip()
+            q = re.sub(r'\s+', ' ', q.replace('\\"', '"').replace('\\n', ' '))
+            a = a.replace('\\"', '"').replace('\\n', '\n')
+            if q and a:
+                items.append('### %s\n\n%s' % (q, a))
+        groups[cur_key] = '\n\n'.join(items)
+
+    def repl_acc(m):
+        return '\n\n' + groups.get(m.group(1), '') + '\n\n'
+
+    return re.sub(r'<FaqAccordion\s+rows=\{Faq\.(\w+)\}\s*/?>', repl_acc, rest)
+
+
+def clean_mdx_meshtastic(raw, docs_root):
+    """Очистка Docusaurus MDX для Meshtastic с защитой блоков кода."""
+    import os
+    raw = raw.replace('\r\n', '\n').replace('\r', '\n')
+    title = None
+    if raw.startswith('---\n'):
+        end = raw.find('\n---\n', 4)
+        if end > 0:
+            fm = raw[4:end]
+            tm = re.search(r'^title:\s*(.+)$', fm, re.M)
+            if tm:
+                title = tm.group(1).strip().strip('"\'')
+            raw = raw[end + 5:]
+
+    if 'export const Faq' in raw:
+        raw = _expand_meshtastic_faq(raw)
+
+    # Подставляем переиспользуемые MDX-блоки из docs/blocks/
+    blocks_map = {
+        'LoRaRegions': '_lora-regions.mdx',
+        'PositionPrecisionBits': '_position-precision-bits.mdx',
+        'PositionPrecision': '_position-precision.mdx',
+        'QRCode': '_qr-code.mdx',
+    }
+    for comp, bfile in blocks_map.items():
+        if '<' + comp in raw:
+            bfp = os.path.join(docs_root, 'blocks', bfile)
+            if os.path.exists(bfp):
+                btxt = open(bfp, encoding='utf-8', errors='replace').read().replace('\r\n', '\n')
+                raw = re.sub(r'<' + comp + r'\s*/?>', '\n\n' + btxt + '\n\n', raw)
+
+    # Построчно обрабатываем :::admonitions и защищаем заборы кода
+    lines = raw.split('\n')
+    chunks = []
+    cur = []
+    in_code = False
+    fence_ch = ''
+    fence_n = 0
+    admon_depth = 0
+    admon_label = ''
+    admon_first = True
+
+    for l in lines:
+        fm = re.match(r'^(\s*)(`{3,}|~{3,})(.*)$', l)
+        if not in_code and fm:
+            # Однострочный блок вида ```pip3 install ...``` не открывает многострочный забор!
+            if fm.group(2)[0] == '`' and '`' in fm.group(3):
+                m_one = re.match(r'^\s*(`{3,})(.+?)\1\s*$', l)
+                if m_one:
+                    if cur:
+                        chunks.append((False, '\n'.join(cur)))
+                        cur = []
+                    chunks.append((True, '```\n' + m_one.group(2).strip() + '\n```'))
+                    continue
+            else:
+                if cur:
+                    chunks.append((False, '\n'.join(cur)))
+                    cur = []
+                in_code = True
+                fence_ch = fm.group(2)[0]
+                fence_n = len(fm.group(2))
+                lang = fm.group(3).strip().split()[0] if fm.group(3).strip() else ''
+                cur.append('```' + lang)
+                continue
+        if in_code:
+            if re.match(r'^\s*' + re.escape(fence_ch) + '{%d,}\\s*$' % fence_n, l):
+                in_code = False
+                cur.append('```')
+                chunks.append((True, '\n'.join(cur)))
+                cur = []
+            else:
+                cur.append(l)
+            continue
+
+        # Docusaurus admonitions (включая вложенные ::::info ... :::caution ... ::: ... ::::)
+        am = re.match(r'^\s*:{3,}(note|info|tip|caution|warning|danger|important)\b(?:\[([^\]]*)\])?(.*)$', l, re.I)
+        if am:
+            admon_depth += 1
+            custom = (am.group(2) or am.group(3) or '').strip()
+            admon_label = custom if custom else am.group(1).capitalize()
+            admon_first = True
+            cur.append('')
+            continue
+        if admon_depth > 0 and re.match(r'^\s*:{3,}\s*$', l):
+            admon_depth -= 1
+            cur.append('')
+            continue
+
+        # Убираем MDX import-строки (вне кода)
+        if re.match(r'^\s*import\s+.+\s+from\s+["\'][^"\']+["\']\s*;?\s*$', l):
+            continue
+
+        if admon_depth > 0:
+            s = l.strip()
+            if not s:
+                cur.append('')
+            elif admon_first and not s.startswith(('<', ':::')):
+                cur.append('> %s: %s' % (admon_label, s))
+                admon_first = False
+            else:
+                cur.append('> ' + s if not s.startswith('<') else l)
+            continue
+
+        cur.append(l)
+
+    if cur:
+        chunks.append((in_code, '\n'.join(cur)))
+
+    jsx_tags = [
+        'Tabs', 'TabItem', 'ReactPlayer', 'DeviceSection', 'DeviceImage',
+        'ThemedImage', 'Icon', 'LinkBudgetChart', 'MeshTopology',
+        'FrequencyCalculator', 'FaqStructuredData', 'FaqAccordion',
+        'Admonition', 'Link', 'div', 'iframe', 'video', 'source',
+    ]
+    closing_pat = re.compile(r'</(?:' + '|'.join(jsx_tags) + r')\s*>')
+
+    res = []
+    for is_code, text in chunks:
+        if is_code:
+            res.append(text)
+            continue
+        # JSX-комментарии {/* ... */}
+        text = re.sub(r'\{/\*.*?\*/\}', '', text, flags=re.S)
+        text = _strip_balanced_jsx_tag(text, jsx_tags)
+        text = closing_pat.sub('', text)
+        # Плейсхолдеры вида <REGION>, <USB_PORT>, <BUSID> вне кода -> [REGION]
+        text = re.sub(r'<([A-Z][A-Z0-9_]{2,})>', r'[\1]', text)
+        text = re.sub(r'<(ShortName)>', r'[\1]', text)
+        # Убираем Docusaurus-анкоры заголовков {#id}
+        text = re.sub(r'\s*\{#[A-Za-z0-9_-]+\}\s*$', '', text, flags=re.M)
+        res.append(text)
+
+    cleaned = clean_md_common('\n'.join(res), math=False)
+    return title, cleaned
+
+
+def build_meshtastic(repo, out):
+    """repo: клон meshtastic/meshtastic (docs/, GPLv3)."""
+    import os
+    docs = os.path.join(repo, 'docs')
+    about = [
+        '# About this book', '',
+        'Meshtastic Official Documentation (meshtastic.org, github.com/meshtastic/meshtastic).', '',
+        'Covers LoRa mesh networking fundamentals, managed flooding & next-hop routing algorithm, '
+        'radio presets and regional bands, AES-256-CTR & X25519/AES-CCM encryption, radio/channel/device '
+        'configuration, core modules (MQTT, Traceroute, Telemetry, Store & Forward, Serial), LoRa antennas '
+        'and VNA testing, supported ESP32/nRF52/RP2040/STM32 hardware, firmware flashing, Client/Module/HTTP '
+        'APIs, Protobufs, and Python CLI.', '',
+        'License: GNU General Public License v3.0 (GPLv3), Meshtastic contributors. '
+        'Converted from Docusaurus MDX for Nokia 3109c e-reader.',
+    ]
+
+    plan = [
+        ('Overview & Routing', [
+            ('about/introduction.mdx', 'Introduction'),
+            ('about/overview/index.mdx', 'Meshtastic Overview'),
+            ('about/overview/mesh-alg.mdx', 'Mesh Broadcast Algorithm'),
+            ('about/overview/radio-settings.mdx', 'Radio Settings & LoRa Presets'),
+            ('about/overview/range-test.mdx', 'Range Tests'),
+            ('getting-started/index.mdx', 'Getting Started'),
+            ('getting-started/initial-config.mdx', 'Initial Configuration'),
+            ('getting-started/joining-your-local-mesh.mdx', 'Joining Your Local Mesh'),
+            ('about/faq.mdx', 'Frequently Asked Questions'),
+        ]),
+        ('Encryption & Security', [
+            ('about/overview/encryption/index.mdx', 'Meshtastic Encryption'),
+            ('about/overview/encryption/limitations.mdx', 'Encryption Limitations'),
+            ('about/overview/encryption/comments.mdx', 'Encryption Design Comments'),
+            ('development/reference/encryption-technical.mdx', 'Security Implementation (Technical)'),
+            ('configuration/radio/security.mdx', 'Security Configuration'),
+        ]),
+        ('Radio & Channel Config', [
+            ('configuration/region-by-country.mdx', 'LoRa Region by Country'),
+            ('configuration/tips.mdx', 'Configuration Tips'),
+            ('configuration/remote-admin.mdx', 'Remote Node Administration'),
+            ('configuration/radio/index.mdx', 'Radio Configuration Overview'),
+            ('configuration/radio/lora.mdx', 'LoRa Configuration'),
+            ('configuration/radio/channels.mdx', 'Channel Configuration'),
+            ('configuration/radio/device.mdx', 'Device Roles & Configuration'),
+            ('configuration/radio/position.mdx', 'Position & GPS Configuration'),
+            ('configuration/radio/power.mdx', 'Power & Solar Configuration'),
+            ('configuration/radio/network.mdx', 'Network (WiFi / Ethernet)'),
+            ('configuration/radio/bluetooth.mdx', 'Bluetooth Settings'),
+            ('configuration/radio/display.mdx', 'Display Configuration'),
+            ('configuration/radio/user.mdx', 'User Configuration'),
+        ]),
+        ('Core Modules', [
+            ('configuration/module/index.mdx', 'Module Configuration Overview'),
+            ('configuration/module/mqtt.mdx', 'MQTT Module'),
+            ('configuration/module/traceroute.mdx', 'Traceroute Module'),
+            ('configuration/module/neighbor-info.mdx', 'Neighbor Info Module'),
+            ('configuration/module/store-and-forward-module.mdx', 'Store & Forward Module'),
+            ('configuration/module/telemetry.mdx', 'Telemetry Module'),
+            ('configuration/module/range-test.mdx', 'Range Test Module'),
+            ('configuration/module/serial.mdx', 'Serial Module'),
+            ('configuration/module/external-notification.mdx', 'External Notification Module'),
+            ('configuration/module/canned-message.mdx', 'Canned Message Module'),
+        ]),
+        ('Hardware, Antennas & Flashing', [
+            ('hardware/devices/index.mdx', 'Supported Hardware (ESP32/nRF52/STM32)'),
+            ('hardware/antennas/index.mdx', 'LoRa Antennas Overview'),
+            ('hardware/antennas/lora-antennas.mdx', 'LoRa Antenna Selection'),
+            ('hardware/antennas/testing.mdx', 'Antenna Testing & VNA'),
+            ('hardware/antennas/resources.mdx', 'LoRa Antenna Resources'),
+            ('hardware/devices/rak-wireless/wisblock/index.mdx', 'RAK WisBlock (nRF52/ESP32)'),
+            ('hardware/devices/rak-wireless/wisblock/core-modules.mdx', 'RAK WisBlock Core Modules'),
+            ('hardware/devices/heltec-automation/lora32/index.mdx', 'Heltec LoRa 32 (ESP32)'),
+            ('hardware/devices/lilygo/tbeam/index.mdx', 'LILYGO T-Beam (ESP32)'),
+            ('hardware/devices/lilygo/techo/index.mdx', 'LILYGO T-Echo (nRF52)'),
+            ('hardware/devices/seeed-studio/wio-series/wio-sx1262.mdx', 'Seeed Wio-SX1262'),
+            ('getting-started/flashing-firmware/esp32/index.mdx', 'Flashing ESP32 Firmware'),
+            ('getting-started/flashing-firmware/esp32/cli-script.mdx', 'ESP32 CLI Flashing'),
+            ('getting-started/flashing-firmware/nrf52/index.mdx', 'Flashing nRF52 & RP2040'),
+            ('getting-started/flashing-firmware/nrf52/entering-bootloader-mode.mdx', 'nRF52 Bootloader Mode'),
+            ('getting-started/flashing-firmware/stm32/index.mdx', 'Flashing STM32 Devices'),
+            ('getting-started/flashing-firmware/stm32/flashing-over-uart.mdx', 'STM32 Flashing over UART'),
+        ]),
+        ('Protocol, API & CLI', [
+            ('development/device/client-api.mdx', 'Client API (Serial/TCP/BLE)'),
+            ('development/device/http-api.mdx', 'HTTP API'),
+            ('development/device/module-api.mdx', 'Module API'),
+            ('development/device/error-codes.mdx', 'Critical Error Codes'),
+            ('development/reference/protobufs.mdx', 'Protobufs Reference'),
+            ('development/reference/gps-audit.mdx', 'Understanding GNSS Modules'),
+            ('development/firmware/port-numbers.mdx', 'Meshtastic Port Numbers'),
+            ('development/firmware/building.mdx', 'Building Firmware'),
+            ('development/firmware/integration-paths.mdx', 'Integration Paths'),
+            ('development/firmware/nrf52-guide.mdx', 'nRF52 Development Guide'),
+            ('software/python-cli/index.mdx', 'Python CLI Overview'),
+            ('software/python-cli/usage.mdx', 'Python CLI Usage'),
+        ]),
+    ]
+
+    sections = [('About', [('About this book', '\n'.join(about) + '\n')])]
+    for sec_name, entries in plan:
+        chs = []
+        for rel, fallback_title in entries:
+            fp = os.path.join(docs, rel)
+            if not os.path.exists(fp):
+                continue
+            raw = open(fp, encoding='utf-8', errors='replace').read()
+            fm_title, cleaned = clean_mdx_meshtastic(raw, docs)
+            # Убираем первый H1 заголовок, если есть
+            cleaned = re.sub(r'(?m)^#\s+[^\n]+\n?', '', cleaned, count=1)
+            body = scrub_markup_lines(gfm_to_markup(cleaned, fig='Figure', html_kw={'fig': 'Figure'}))
+            if len('\n'.join(body).strip()) < 120:
+                continue
+            title = fallback_title or fm_title or os.path.basename(rel)
+            chs.extend(chapters_of(title, body))
+        if chs:
+            sections.append((sec_name, chs))
+
+    write_book(out, 'Meshtastic Official Docs', 'Meshtastic contributors, GPLv3 (meshtastic.org)', sections)
+
+
 if __name__ == '__main__':
     cmd = sys.argv[1]
     if cmd == 'crypto101':
@@ -2536,5 +3139,9 @@ if __name__ == '__main__':
         build_beej_c(sys.argv[2], sys.argv[3])
     elif cmd == 'embedded-book':
         build_embedded_book(sys.argv[2], sys.argv[3])
+    elif cmd == 'reticulum':
+        build_reticulum(sys.argv[2], sys.argv[3])
+    elif cmd == 'meshtastic':
+        build_meshtastic(sys.argv[2], sys.argv[3])
     elif cmd == 'check':
         check(sys.argv[2])

@@ -1,0 +1,27 @@
+# Build outputs and caches
+build/
+dist/
+*/build/
+*/dist/
+__pycache__/
+*.pyc
+*.pyo
+*.class
+*.log
+*.bak
+*.tmp
+
+# Third-party build dependencies (downloaded by tools/fetch_deps.sh)
+tools/*.jar
+
+# Converted external books (generated locally by tools/bookconv.py)
+books/
+
+# Local gateway secrets and state
+.nokia_gw/
+*.key
+clients.txt
+tg_bot.conf
+tg_hub.conf
+agy.conf
+agy_chats.json

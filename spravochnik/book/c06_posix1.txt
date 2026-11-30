@@ -1,0 +1,389 @@
+# C и Linux: файлы, процессы, сигналы
+
+Стандарт C знает только FILE *, malloc и printf. Всё остальное - файлы как дескрипторы, процессы, сигналы, сеть - даёт операционная система через интерфейс POSIX. В Linux это тонкие обёртки glibc над системными вызовами (глава «ОС: процессы, потоки и синхронизация»). Справка по каждой функции: man 2 open (вызовы ядра), man 3 printf (библиотека), man 7 signal (обзоры); то же на man7.org.
+
+## Сначала: макросы возможностей
+
+С -std=c17 gcc включает строгий режим, и заголовки прячут всё, чего нет в ISO C. Проверено на Pi:
+
+```
+$ gcc -std=c17 -Wall copy.c
+error: 'O_CLOEXEC' undeclared
+$ gcc -std=c17 -Wall spawn.c
+error: implicit declaration of function 'strsignal'
+```
+
+Решение - объявить, какой POSIX нужен, первой строкой файла, до всех #include:
+
+```
+#define _POSIX_C_SOURCE 200809L   /* POSIX.1-2008 */
+/* или _DEFAULT_SOURCE (+ BSD), _GNU_SOURCE (всё) */
+```
+
+Либо собирать с -std=gnu17 (это умолчание gcc). Примеры этой главы собраны без -std, с -Wall -Wextra -O2.
+
+## Файловые дескрипторы
+
+Дескриптор - небольшое целое число, индекс в таблице открытых файлов процесса. 0 - stdin, 1 - stdout, 2 - stderr. Файл, канал, сокет, устройство /dev/... - для программы всё дескриптор. ls -l /proc/self/fd покажет таблицу.
+
+```
+int open(const char *path, int flags, mode_t mode);
+ssize_t read(int fd, void *buf, size_t n);
+ssize_t write(int fd, const void *buf, size_t n);
+off_t lseek(int fd, off_t off, int whence);
+int close(int fd);
+```
+
+Флаги open:
+- O_RDONLY, O_WRONLY, O_RDWR - режим (ровно один);
+- O_CREAT - создать (тогда нужен mode, например 0644; итог урезает umask);
+- O_EXCL вместе с O_CREAT - ошибка EEXIST, если файл есть. Атомарно: защищает от гонок и подмены;
+- O_TRUNC - обрезать до нуля; O_APPEND - каждая запись в конец (атомарно);
+- O_CLOEXEC - закрыть при exec. Ставьте всегда: иначе дескриптор утечёт в дочерние программы;
+- O_NOFOLLOW - не идти по символической ссылке; O_NONBLOCK - неблокирующий режим; O_DIRECTORY - только каталог.
+
+## Правила read и write
+
+- read возвращает число прочитанных байт: может быть меньше запрошенного. 0 - конец файла. -1 - ошибка, причина в errno.
+- write тоже может записать меньше (сокеты, каналы, сигнал посреди записи). Пишите в цикле.
+- EINTR - вызов прерван сигналом, повторить.
+- EAGAIN (он же EWOULDBLOCK) - в неблокирующем режиме данных пока нет.
+
+## Копирование файла
+
+```
+static int write_all(int fd, const char *p, size_t n)
+{
+    while (n > 0) {
+        ssize_t w = write(fd, p, n);
+        if (w < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        p += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+int in = open(argv[1], O_RDONLY | O_CLOEXEC);
+int out = open(argv[2],
+               O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+               0644);
+char buf[64 * 1024];
+ssize_t r;
+while ((r = read(in, buf, sizeof buf)) != 0) {
+    if (r < 0) {
+        if (errno == EINTR)
+            continue;
+        perror("read");
+        break;
+    }
+    if (write_all(out, buf, (size_t)r) < 0) {
+        perror("write");
+        break;
+    }
+}
+if (fsync(out) < 0) perror("fsync");
+if (close(out) < 0) perror("close");
+close(in);
+```
+
+Проверено на Pi:
+
+```
+$ ./copy src.txt dst.txt
+copied 12 bytes
+$ ./copy src.txt dst.txt
+dst.txt: File exists
+$ ./copy nosuch.txt x.txt
+nosuch.txt: No such file or directory
+$ strace -e trace=read,write,fsync,close ./copy a b
+read(3, "line1\nline2\n", 65536)  = 12
+write(4, "line1\nline2\n", 12)    = 12
+read(3, "", 65536)                = 0
+fsync(4)                          = 0
+close(4)                          = 0
+```
+
+- close тоже возвращает ошибку: на NFS и при полном диске о неудачной записи можно узнать только здесь.
+- write в файл кладёт данные в кэш ядра. На диск их гарантированно отправляет fsync.
+- Надёжная замена файла: записать во временный в том же каталоге, fsync, rename поверх старого (rename атомарен), fsync каталога. Так не останется полузаписанного файла при сбое питания.
+
+> Буфер 64 КБ на стеке - нормально. 64 МБ на стеке - SIGSEGV (глава «C: память, структуры, выравнивание»).
+
+## stdio и дескрипторы
+
+FILE * (fopen, fprintf, fgets) - буфер поверх дескриптора: меньше системных вызовов. stdout в терминал буферизуется по строкам, в файл или канал - блоками (в glibc обычно по 4 КБ). Отсюда:
+- printf без \n может не появиться до выхода; fflush(stdout) сбрасывает;
+- перед fork сбрасывайте буферы, иначе текст напечатают оба процесса;
+- fileno(f) даёт дескриптор FILE, fdopen(fd, "r") - наоборот;
+- не смешивайте printf и write(1, ...) в одном потоке без fflush.
+
+## stat и каталоги
+
+stat, lstat (не следует по ссылке), fstat (по дескриптору), fstatat (относительно каталога) заполняют struct stat: тип и права (st_mode), размер (st_size), владелец (st_uid, st_gid), время (st_mtim), номер inode, число ссылок.
+
+```
+static char type_of(mode_t m)
+{
+    if (S_ISREG(m))  return '-';
+    if (S_ISDIR(m))  return 'd';
+    if (S_ISLNK(m))  return 'l';
+    if (S_ISCHR(m))  return 'c';
+    if (S_ISBLK(m))  return 'b';
+    if (S_ISFIFO(m)) return 'p';
+    if (S_ISSOCK(m)) return 's';
+    return '?';
+}
+
+DIR *d = opendir(path);
+struct dirent *e;
+while ((e = readdir(d)) != NULL) {
+    struct stat st;
+    if (fstatat(dirfd(d), e->d_name, &st,
+                AT_SYMLINK_NOFOLLOW) < 0)
+        continue;
+    printf("%c%04o %8lld %s\n", type_of(st.st_mode),
+           (unsigned)(st.st_mode & 07777),
+           (long long)st.st_size, e->d_name);
+}
+closedir(d);
+```
+
+```
+$ ./lsdir /dev | grep -E " (null|gpiochip0|stdin)$"
+l0777       15 stdin
+c0660        0 gpiochip0
+c0666        0 null
+```
+
+- fstatat с дескриптором каталога не требует склеивать пути и устойчивее к подмене каталогов (семейство *at: openat, unlinkat, mkdirat);
+- readdir возвращает и «.» и «..»; порядок не определён;
+- e->d_type часто уже содержит тип без stat, но может быть DT_UNKNOWN;
+- обход дерева: nftw из ftw.h.
+
+## errno: частые коды
+
+```
+ENOENT   нет такого файла или каталога
+EACCES   нет прав
+EPERM    операция запрещена (даже с правами)
+EEXIST   уже существует (O_CREAT|O_EXCL, mkdir)
+ENOTDIR  часть пути - не каталог
+EISDIR   это каталог
+EBADF    неверный дескриптор
+EINTR    прервано сигналом - повторить
+EAGAIN   нет данных, попробуйте позже
+ENOMEM   нет памяти
+EINVAL   неверный аргумент
+ENOSPC   нет места на диске
+EPIPE    читающий конец канала закрыт
+EMFILE   исчерпан лимит дескрипторов (ulimit -n)
+```
+
+Пример: ./lsdir /dev/gpiochip0/.. дал «Not a directory» (ENOTDIR). Полный список: man 3 errno; номер в текст - strerror.
+
+## Процессы: fork, exec, wait
+
+!diag flow Запуск программы: fork + exec + wait
+Родитель: fflush(stdout) -> fork()
+pid == 0 (ребёнок) :: pid > 0 (родитель)
+execvp(...) -> _exit(127) :: waitpid(pid, &st, 0)
+Новый образ процесса :: WIFEXITED / WIFSIGNALED
+!end
+
+- fork() создаёт копию процесса. Возвращает 0 в ребёнке, PID ребёнка в родителе, -1 при ошибке. Память копируется лениво (copy-on-write).
+- exec* заменяет программу в текущем процессе. При успехе не возвращается.
+- waitpid ждёт завершения ребёнка и забирает его код. Не дождались - ребёнок висит зомби (Z в ps).
+
+```
+static int run(char *const argv[])
+{
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork");
+        return -1;
+    }
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        perror(argv[0]);   /* сюда - только при ошибке */
+        _exit(127);
+    }
+    int st;
+    while (waitpid(pid, &st, 0) < 0)
+        ;                  /* EINTR */
+    if (WIFEXITED(st))
+        printf("pid %d exited, code %d\n",
+               (int)pid, WEXITSTATUS(st));
+    else if (WIFSIGNALED(st))
+        printf("pid %d killed by signal %d (%s)\n",
+               (int)pid, WTERMSIG(st),
+               strsignal(WTERMSIG(st)));
+    return st;
+}
+```
+
+Вывод на Pi для ls -d /tmp, sh -c "exit 3", несуществующей программы и sh -c "kill -TERM $$":
+
+```
+/tmp
+pid 87770 exited, code 0
+pid 87771 exited, code 3
+no-such-prog: No such file or directory
+pid 87772 exited, code 127
+pid 87773 killed by signal 15 (Terminated)
+```
+
+- В ребёнке после неудачного exec - _exit, не exit: exit сбросит буферы stdio, унаследованные от родителя, и выполнит atexit-функции родителя второй раз.
+- 127 - соглашение оболочки «команда не найдена».
+- Варианты exec: l - аргументы списком, v - массивом; p - искать в PATH; e - своё окружение. execve - единственный настоящий вызов ядра.
+- posix_spawn делает fork+exec за один вызов, быстрее на больших процессах.
+
+> system("convert " + имя_файла) и popen запускают /bin/sh: имя файла «a.png; rm -rf ~» выполнит лишнюю команду. Используйте exec* с массивом аргументов - там оболочки нет, и подставить команду нельзя.
+
+## Окружение
+
+```
+extern char **environ;
+const char *home = getenv("HOME");   /* NULL, если нет */
+setenv("GREETING", "hi", 1);         /* 1 - заменить */
+unsetenv("LS_COLORS");
+
+char *args[] = { "sh", "-c",
+                 "echo \"child: $GREETING $PATH\"", NULL };
+char *env[] = { "GREETING=hello",
+                "PATH=/usr/bin:/bin", NULL };
+execve("/bin/sh", args, env);        /* чистое окружение */
+```
+
+```
+HOME=/home/user
+18 variables
+child: hello /usr/bin:/bin
+```
+
+- Строку из getenv не изменяйте и не храните после setenv.
+- Программа с повышенными правами (setuid, служба) не должна доверять окружению: PATH, IFS, LD_PRELOAD, TMPDIR задаёт атакующий. Загрузчик для setuid-программ сам урезает LD_PRELOAD и LD_LIBRARY_PATH (режим secure-execution), но ваш код - нет. Передавайте детям явный минимальный список, как выше.
+- Для своих секретов переменные окружения - не лучшее место: их видно в /proc/PID/environ тому же пользователю и они наследуются детьми.
+
+## Сигналы
+
+!diag table Основные сигналы Linux
+Сигнал|Смысл|Перехват
+SIGINT|Ctrl+C|Да
+SIGTERM|Завершиться|Да
+SIGKILL|Убить сразу|Нет!
+SIGPIPE|Пишем в EOF|Да/IGN
+SIGCHLD|Ребёнок всё|Да
+!end
+
+Сигнал - асинхронное уведомление процессу. Основные:
+
+```
+SIGINT   2   Ctrl+C
+SIGQUIT  3   Ctrl+\, с core
+SIGKILL  9   убить; нельзя перехватить
+SIGSEGV 11   обращение к чужой памяти
+SIGPIPE 13   запись в закрытый канал или сокет
+SIGALRM 14   таймер alarm()
+SIGTERM 15   вежливо завершись (kill по умолчанию)
+SIGCHLD 17   ребёнок завершился
+SIGSTOP 19   остановить; нельзя перехватить
+SIGUSR1 10   на усмотрение программы
+```
+
+Номера - для Linux на ARM и x86; в других ОС отличаются, пишите имена.
+
+## Обработка через sigaction
+
+signal() устарел: его поведение отличается между системами. Используйте sigaction:
+
+```
+static volatile sig_atomic_t got_int;
+
+static void on_int(int sig)
+{
+    (void)sig;
+    got_int = 1;          /* только поставить флаг */
+}
+
+struct sigaction sa;
+memset(&sa, 0, sizeof sa);
+sigemptyset(&sa.sa_mask);
+sa.sa_handler = on_int;
+sigaction(SIGINT, &sa, NULL);
+sigaction(SIGTERM, &sa, NULL);
+
+signal(SIGPIPE, SIG_IGN);  /* EPIPE вместо смерти */
+
+while (!got_int)
+    pause();               /* спать до сигнала */
+```
+
+Пример sig.c на Pi: SIGALRM каждую секунду печатает tick, на третьем шлёт себе SIGINT.
+
+```
+tick
+tick
+tick
+got SIGINT after 3 ticks, clean exit
+```
+
+## Безопасность в обработчике
+
+Обработчик прерывает программу в любой точке - возможно, посреди malloc или printf, держащих внутренний замок. Вызвать их снова из обработчика - взаимная блокировка или порча кучи. Поэтому:
+- в обработчике можно вызывать только async-signal-safe функции (список в man 7 signal-safety): write, read, _exit, kill, alarm, sigaction, open, close, waitpid и немногие другие;
+- нельзя: printf, malloc, free, exit, syslog, функции с замками;
+- общие переменные - volatile sig_atomic_t, только присваивание;
+- сохраняйте и восстанавливайте errno: обработчик может испортить его посреди чужой проверки.
+
+```
+static void on_alarm(int sig)
+{
+    (void)sig;
+    int saved = errno;
+    static const char msg[] = "tick\n";
+    write(STDOUT_FILENO, msg, sizeof msg - 1);
+    errno = saved;
+}
+```
+
+Лучший стиль - не делать в обработчике ничего, кроме флага, а работу вести в основном цикле. Ещё лучше в Linux - signalfd: сигнал приходит как данные из дескриптора и обрабатывается в poll вместе с сокетами.
+
+- SA_RESTART - прерванные медленные вызовы (read из терминала) перезапускаются сами, а не возвращают EINTR.
+- Маска sigprocmask блокирует сигналы на время критического участка; в потоках - pthread_sigmask.
+- SIGCHLD с SIG_IGN или SA_NOCLDWAIT - дети не становятся зомби.
+
+> Ошибки в обработчиках сигналов - реальные уязвимости: в 2024 году в OpenSSH нашли regreSSHion (CVE-2024-6387) - обработчик SIGALRM вызывал небезопасную для сигналов функцию syslog, что давало удалённое выполнение кода.
+
+## Конспект главы
+
+- Для POSIX-вызовов при строгом -std=c17 первой строкой ставь #define _POSIX_C_SOURCE 200809L; все файлы всегда открывай с O_CLOEXEC.
+- read и write могут обработать меньше байт, чем запрошено, или вернуть EINTR — пиши цикл write_all, проверяй ошибки close и сбрасывай на диск через fsync + атомарный rename.
+- Процессы запускают через fork + execvp + waitpid (без system/popen на внешних данных); перед fork делай fflush(stdout), а в ребёнке при ошибке exec вызывай _exit(127).
+- Сигналы обрабатывай через sigaction: внутри обработчика только async-signal-safe вызовы (или просто установка volatile sig_atomic_t флага) с сохранением errno.
+
+## Упражнения и разборы
+
+1. Программа печатает printf("start\n");, затем делает fork(), и при перенаправлении вывода в файл (./prog > out.txt) строка "start" появляется дважды. Почему?
+Подсказка: сравни режим буферизации stdout при выводе в терминал и при выводе в файл.
+Разбор и ответ: в терминале stdout буферизуется построчно (сбрасывается на '\n'), а в файле — блоками по 4 КБ. К моменту fork() строка "start\n" ещё лежит в буфере glibc, копируется в ребёнка, и при выходе оба процесса сбрасывают её в файл. Исправление: вызвать fflush(stdout) перед fork().
+Типичная ошибка: думать, что символ '\n' всегда немедленно отправляет строку в ядро.
+
+2. Почему после неудачного execvp в дочернем процессе нужно вызывать _exit(127), а не exit(127)?
+Подсказка: что делает библиотечная функция exit() перед завершением процесса?
+Разбор и ответ: exit() сбрасывает все незаписанные буферы FILE * (дублируя вывод родителя) и вызывает обработчики atexit(), зарегистрированные родителем. Системный вызов _exit() немедленно завершает процесс без трогания пользовательских структур libc.
+Типичная ошибка: оставить обычный return 1 из функции в ребёнке — тогда ребёнок продолжит выполнять код родителя после возврата.
+
+3. Можно ли внутри обработчика SIGINT вызвать printf("Bye\n"); или free(buf);? Как правильно завершать программу по Ctrl+C?
+Подсказка: подумай, что случится, если сигнал придёт ровно в тот момент, когда основной код держит внутренний мьютекс malloc или stdout.
+Разбор и ответ: нельзя — printf и free не относятся к async-signal-safe, повторный вход приведёт к deadlock или порче кучи. Правильно: в обработчике только выставить static volatile sig_atomic_t stop = 1;, а в основном цикле проверить if (stop) и уже там спокойно вывести сообщение, закрыть файлы и освободить память.
+Типичная ошибка: делать всю очистку прямо в обработчике сигнала, потому что «в тестах ни разу не зависло».
+
+4. Как безопасно и атомарно перезаписать файл конфигурации, чтобы при отключении питания файл не остался пустым или обрезанным?
+Подсказка: обрезка O_TRUNC уничтожает старый файл сразу, а операция rename в пределах одной файловой системы атомарна.
+Разбор и ответ: создать временный файл в том же каталоге (O_CREAT | O_EXCL | O_CLOEXEC), записать новые данные, вызвать fsync(fd) и close(fd), затем rename(tmp, target) и fsync каталога. В любой момент на диске виден либо целиком старый, либо целиком новый файл.
+Типичная ошибка: создавать временный файл в /tmp и пытаться сделать rename в /etc — между разными файловыми системами rename вернёт EXDEV.

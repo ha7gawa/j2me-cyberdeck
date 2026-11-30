@@ -1,0 +1,459 @@
+# C и Linux: каналы, потоки, сокеты
+
+Продолжение главы «C и Linux: файлы, процессы, сигналы»: как процессы обмениваются данными (каналы, отображение памяти, общая память), как работать с потоками и как писать сетевые программы на сокетах, обслуживающие много клиентов сразу. Все примеры собраны gcc 14 и запущены на Pi.
+
+## Каналы (pipe)
+
+pipe(fd) создаёт однонаправленный канал: fd[1] - запись, fd[0] - чтение. Его наследуют дети после fork - так оболочка делает ls | sort.
+
+```
+int fd[2];
+pipe(fd);
+pid_t pid = fork();
+if (pid == 0) {
+    dup2(fd[0], STDIN_FILENO);  /* stdin = канал */
+    close(fd[0]);
+    close(fd[1]);               /* важно! */
+    execlp("sort", "sort", "-r", (char *)NULL);
+    _exit(127);
+}
+close(fd[0]);
+const char *words[] = { "pear\n", "apple\n", "fig\n" };
+for (int i = 0; i < 3; i++)
+    write(fd[1], words[i], strlen(words[i]));
+close(fd[1]);                   /* EOF для sort */
+waitpid(pid, &st, 0);
+```
+
+```
+pear
+fig
+apple
+sort exited 0
+```
+
+- Читатель получает конец файла, только когда закрыты все дескрипторы записи - и в родителе, и в ребёнке. Забыли close(fd[1]) в ребёнке - sort ждёт вечно.
+- Запись в канал, который никто не читает, - SIGPIPE (или EPIPE, если сигнал игнорируется).
+- Запись до PIPE_BUF байт (4096 в Linux) атомарна: строки от разных писателей не перемешаются.
+- Буфер канала в Linux - 64 КБ. Если он полон, write блокируется. Два канала туда и обратно легко дают взаимную блокировку: оба ждут, пока другой прочитает.
+- mkfifo создаёт именованный канал - файл, через который общаются неродственные процессы.
+- popen("cmd", "r") - быстрый способ прочитать вывод команды, но через /bin/sh (опасно с внешними данными).
+
+## mmap: файл как память
+
+mmap отображает файл в адресное пространство: чтение памяти - чтение файла, страницы подгружаются по мере обращения.
+
+```
+int fd = open(path, O_RDONLY);
+struct stat st;
+fstat(fd, &st);
+const char *p = mmap(NULL, (size_t)st.st_size,
+                     PROT_READ, MAP_PRIVATE, fd, 0);
+close(fd);                 /* отображение остаётся */
+if (p == MAP_FAILED) ...   /* не NULL! */
+long n = 0;
+for (off_t i = 0; i < st.st_size; i++)
+    n += p[i] == '\n';
+munmap((void *)p, (size_t)st.st_size);
+```
+
+```
+/etc/services: 365 lines
+```
+
+- MAP_PRIVATE - свои изменения не попадают в файл (копирование при записи); MAP_SHARED - попадают, видны другим процессам; msync сбрасывает на диск.
+- Размер 0 нельзя отобразить (EINVAL): пустой файл обрабатывайте отдельно.
+- Если файл укоротили, пока он отображён, обращение за новый конец - SIGBUS.
+- Ошибка - MAP_FAILED, то есть (void *)-1.
+
+## Общая память fork (MAP_SHARED)
+
+```
+atomic_int *cnt = mmap(NULL, sizeof *cnt,
+                       PROT_READ | PROT_WRITE,
+                       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+atomic_init(cnt, 0);
+pid_t pid = fork();
+for (int i = 0; i < 100000; i++)
+    atomic_fetch_add(cnt, 1);     /* оба процесса */
+if (pid == 0)
+    _exit(0);
+waitpid(pid, NULL, 0);
+```
+
+```
+shared counter = 200000
+```
+
+Обычная переменная после fork у каждого своя. MAP_SHARED | MAP_ANONYMOUS - общая. Счётчик атомарный, иначе обновления теряются (см. потоки ниже).
+
+## Общая память POSIX
+
+Для неродственных процессов - именованный объект shm_open. В Linux это файл в /dev/shm (tmpfs, в оперативной памяти).
+
+```
+int fd = shm_open("/cbook_demo",
+                  O_CREAT | O_RDWR | O_EXCL, 0600);
+ftruncate(fd, sizeof(struct msg));
+struct msg *m = mmap(NULL, sizeof *m,
+                     PROT_READ | PROT_WRITE,
+                     MAP_SHARED, fd, 0);
+close(fd);
+/* другой процесс: shm_open("/cbook_demo", O_RDWR, 0)
+   и такой же mmap */
+...
+munmap(m, sizeof *m);
+shm_unlink("/cbook_demo");        /* удалить имя */
+```
+
+```
+parent read: hello from child
+```
+
+- Права 0600 и O_EXCL: иначе другой пользователь может открыть или подменить объект.
+- С glibc 2.34 shm_open в libc, -lrt больше не нужен.
+- Синхронизация - атомики, семафоры (sem_open) или pthread_mutex с атрибутом PTHREAD_PROCESS_SHARED внутри общей памяти.
+
+## Потоки (pthreads)
+
+Потоки одного процесса делят всю память. Быстро и опасно.
+
+```
+#include <pthread.h>
+
+static void *worker(void *arg) { ...; return NULL; }
+
+pthread_t t;
+pthread_create(&t, NULL, worker, arg);
+pthread_join(t, NULL);           /* ждать и забрать */
+```
+
+Собирать с -pthread (не -lpthread: флаг ещё настраивает макросы). С glibc 2.34 функции pthread в самой libc, но флаг нужен для переносимости.
+
+## Гонка данных
+
+Четыре потока по миллиону раз увеличивают три счётчика: обычный, под мьютексом и атомарный.
+
+```
+static long plain;
+static long locked;
+static atomic_long atom;
+static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
+
+for (int i = 0; i < ITERS; i++) {
+    plain++;                        /* гонка! */
+    pthread_mutex_lock(&mtx);
+    locked++;
+    pthread_mutex_unlock(&mtx);
+    atomic_fetch_add_explicit(&atom, 1,
+                              memory_order_relaxed);
+}
+```
+
+Вывод на Pi (4 ядра), два запуска:
+
+```
+expected 4000000
+plain    3726783      plain    3699799
+mutex    4000000      mutex    4000000
+atomic   4000000      atomic   4000000
+```
+
+plain++ - это три шага: прочитать, прибавить, записать. Два потока читают одно и то же значение - одно увеличение теряется. Каждый запуск даёт своё число, а в отладчике ошибка может не проявиться вовсе.
+
+TSan находит такое сразу (работает на Pi):
+
+```
+$ gcc -g -O2 -fsanitize=thread threads.c -o t
+$ ./t
+WARNING: ThreadSanitizer: data race (pid=87850)
+  Read of size 8 at 0x005573200098 by thread T2:
+    #0 worker threads.c:17
+  Previous write of size 8 at 0x005573200098
+  by thread T1:
+    #0 worker threads.c:17
+  Location is global 'plain' of size 8
+SUMMARY: ThreadSanitizer: data race threads.c:17
+```
+
+## Атомики C11
+
+stdatomic.h: atomic_int, atomic_long, atomic_bool, _Atomic(T). Операции atomic_load, atomic_store, atomic_fetch_add, atomic_compare_exchange_strong.
+
+Порядок памяти (memory order):
+- memory_order_relaxed - только атомарность самой операции; для счётчиков статистики;
+- memory_order_release при записи и memory_order_acquire при чтении - пара «опубликовать данные»: всё, что записано до release, видно после acquire того же флага;
+- memory_order_seq_cst - по умолчанию, самый строгий и простой.
+
+> ARM, в отличие от x86, переставляет обычные чтения и записи между ядрами. Код «записал данные, потом флаг ready = 1», работавший на ПК, на Pi может прочитать флаг раньше данных. Флаг должен быть атомарным с release/acquire, а не просто volatile.
+
+## Условные переменные
+
+Ожидание события без опроса в цикле: очередь на 4 элемента, один производитель и два потребителя.
+
+```
+static void put(int v)
+{
+    pthread_mutex_lock(&mtx);
+    while (count == CAP)              /* while, не if */
+        pthread_cond_wait(&not_full, &mtx);
+    buf[tail] = v;
+    tail = (tail + 1) % CAP;
+    count++;
+    pthread_cond_signal(&not_empty);
+    pthread_mutex_unlock(&mtx);
+}
+
+static int get(int *v)   /* 0 - очередь закрыта */
+{
+    pthread_mutex_lock(&mtx);
+    while (count == 0 && !done)
+        pthread_cond_wait(&not_empty, &mtx);
+    if (count == 0) {
+        pthread_mutex_unlock(&mtx);
+        return 0;
+    }
+    *v = buf[head];
+    head = (head + 1) % CAP;
+    count--;
+    pthread_cond_signal(&not_full);
+    pthread_mutex_unlock(&mtx);
+    return 1;
+}
+```
+
+```
+sum 250859 + 249641 = 500500 (want 500500)
+```
+
+- pthread_cond_wait атомарно отпускает мьютекс и засыпает, а проснувшись, снова его берёт.
+- Условие проверяют в while: бывают ложные пробуждения, и другой поток мог успеть забрать элемент.
+- Завершение: под мьютексом done = 1 и pthread_cond_broadcast - разбудить всех.
+
+Правила потоков:
+- все общие изменяемые данные - под одним замком или атомарные;
+- замки берут всегда в одном порядке - иначе взаимная блокировка;
+- не держите замок во время медленных операций (ввод-вывод, сеть);
+- функции со статическим буфером не потокобезопасны: strtok, localtime, strerror. Есть версии _r: strtok_r, localtime_r, strerror_r;
+- fork в многопоточной программе копирует только вызвавший поток - замки других потоков могут остаться захваченными навсегда. После fork там - только exec.
+
+В C11 есть и свой интерфейс потоков threads.h (thrd_create, mtx_lock, cnd_wait); glibc его поддерживает с 2.28. На практике в Linux чаще пишут pthreads.
+
+## Сокеты TCP
+
+!diag seq Сокеты TCP: жизненный цикл
+Клиент|Сервер
+<-|socket + bind + listen
+->|connect() (SYN)
+<-|accept() (SYN-ACK)
+<->|send / recv (поток байт)
+<->|close() (FIN)
+!end
+
+Сокет - дескриптор для сети. Сервер: socket, bind, listen, accept. Клиент: socket, connect. Дальше обе стороны - read и write (или send и recv).
+
+## Сервер на poll
+
+poll ждёт событий сразу на многих дескрипторах: один поток обслуживает многих клиентов.
+
+```
+static int listen_on(const char *ip, int port)
+{
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR,
+               &one, sizeof one);
+    struct sockaddr_in a = { .sin_family = AF_INET,
+                             .sin_port = htons(port) };
+    inet_pton(AF_INET, ip, &a.sin_addr);
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0 ||
+        listen(s, 16) < 0) {
+        close(s);
+        return -1;
+    }
+    return s;
+}
+
+struct pollfd p[MAXFD];
+p[0].fd = listen_on("127.0.0.1", 47123);
+p[0].events = POLLIN;
+int n = 1;
+for (;;) {
+    poll(p, n, -1);
+    if (p[0].revents & POLLIN) {      /* новый клиент */
+        p[n].fd = accept(p[0].fd, NULL, NULL);
+        p[n].events = POLLIN;
+        n++;
+    }
+    for (int i = 1; i < n; i++) {
+        if (!(p[i].revents & (POLLIN | POLLHUP)))
+            continue;
+        char buf[256];
+        ssize_t r = read(p[i].fd, buf, sizeof buf);
+        if (r <= 0) {                 /* клиент ушёл */
+            close(p[i].fd);
+            p[i--] = p[--n];
+            continue;
+        }
+        /* ... в верхний регистр ... */
+        write(p[i].fd, buf, (size_t)r);
+    }
+}
+```
+
+(В проверенной версии ещё есть лимит MAXFD и выход после трёх клиентов.)
+
+## Клиент с таймаутом соединения
+
+connect на неблокирующем сокете возвращается сразу с EINPROGRESS; готовность ждём poll с таймаутом, результат берём из SO_ERROR.
+
+```
+int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+int fl = fcntl(s, F_GETFL);
+fcntl(s, F_SETFL, fl | O_NONBLOCK);
+if (connect(s, (struct sockaddr *)&a, sizeof a) < 0) {
+    if (errno != EINPROGRESS)
+        goto fail;
+    struct pollfd p = { .fd = s, .events = POLLOUT };
+    int r = poll(&p, 1, ms);
+    if (r == 0)
+        errno = ETIMEDOUT;
+    if (r <= 0)
+        goto fail;
+    int err = 0;
+    socklen_t len = sizeof err;
+    getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &len);
+    if (err) {
+        errno = err;
+        goto fail;
+    }
+}
+fcntl(s, F_SETFL, fl);       /* снова блокирующий */
+```
+
+Проверка на Pi:
+
+```
+$ ./srv_poll &
+$ ./client 127.0.0.1 47123 hello
+reply: HELLO
+$ ./client 127.0.0.1 47123 "second client"
+reply: SECOND CLIENT
+$ ./client 127.0.0.1 47999 nobody
+connect 127.0.0.1:47999: Connection refused
+$ strace -e trace=connect,getsockopt ./client ...
+connect(3, {sa_family=AF_INET, sin_port=htons(47999),
+ sin_addr=inet_addr("127.0.0.1")}, 16)
+ = -1 EINPROGRESS (Operation now in progress)
+getsockopt(3, SOL_SOCKET, SO_ERROR, [ECONNREFUSED],
+ [4]) = 0
+```
+
+> Таймаут проверить на Pi не удалось, и это поучительно: в его сети TCP к любому внешнему адресу принимает промежуточный узел (по всей видимости, прозрачный прокси или VPN), так что connect к несуществующему 192.0.2.1 «успешен». А read без таймаута после этого висит вечно. Успешный connect не доказывает, что на той стороне нужный сервер. Ставьте и таймаут чтения:
+
+```
+struct timeval tv = { .tv_sec = 5 };
+setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+/* read вернёт -1 с EAGAIN через 5 с */
+```
+
+## Что важно знать о TCP
+
+- TCP - поток байт, а не сообщений. Два write по 5 байт могут прийти одним read на 10 или тремя по 3, 3 и 4. Нужна своя разметка: длина впереди или разделитель.
+- send может отправить не всё - цикл, как write_all.
+- Запись в сокет, закрытый другой стороной, - SIGPIPE. Игнорируйте его или пишите send(s, buf, n, MSG_NOSIGNAL).
+- Порядок байт в sockaddr сетевой: htons(port), а не port.
+- SO_REUSEADDR позволяет перезапустить сервер сразу, не ожидая TIME_WAIT.
+- Привязка к 127.0.0.1 - только локально; 0.0.0.0 - все интерфейсы. Не открывайте наружу то, что не должно.
+- Имена и IPv6 - getaddrinfo: возвращает список адресов, пробуйте по очереди. gethostbyname устарел.
+- Данные из сети - недоверенные: каждая длина проверяется (глава «Безопасный C»).
+
+## epoll и неблокирующий ввод-вывод
+
+!diag table Выбор мультиплексирования I/O
+Механизм|Сложность|Платформа
+select|O(N),<=1024|POSIX
+poll|O(N)|POSIX
+epoll|O(готов.)|Linux
+kqueue|O(готов.)|BSD/macOS
+!end
+
+poll каждый раз передаёт ядру весь массив - при 10 000 соединений это дорого. epoll (только Linux) хранит набор в ядре и возвращает только готовые дескрипторы. Аналоги: kqueue в BSD и macOS, IOCP в Windows.
+
+```
+static void nonblock(int fd)
+{
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+}
+
+int ep = epoll_create1(EPOLL_CLOEXEC);
+struct epoll_event ev = { .events = EPOLLIN,
+                          .data.fd = ls };
+epoll_ctl(ep, EPOLL_CTL_ADD, ls, &ev);
+struct epoll_event evs[32];
+for (;;) {
+    int n = epoll_wait(ep, evs, 32, -1);
+    for (int i = 0; i < n; i++) {
+        int fd = evs[i].data.fd;
+        if (fd == ls) {
+            int c;
+            while ((c = accept(ls, NULL, NULL)) >= 0) {
+                nonblock(c);
+                ev.events = EPOLLIN | EPOLLRDHUP;
+                ev.data.fd = c;
+                epoll_ctl(ep, EPOLL_CTL_ADD, c, &ev);
+            }
+            continue;            /* EAGAIN: всех приняли */
+        }
+        char buf[512];
+        ssize_t r = read(fd, buf, sizeof buf);
+        if (r > 0) {
+            write(fd, buf, (size_t)r);         /* эхо */
+        } else if (r == 0 || errno != EAGAIN) {
+            epoll_ctl(ep, EPOLL_CTL_DEL, fd, NULL);
+            close(fd);
+        }
+    }
+}
+```
+
+```
+$ ./client 127.0.0.1 47124 echo-1
+reply: echo-1
+...
+epoll server: served 3
+```
+
+- Неблокирующий сокет (O_NONBLOCK): read и accept не ждут, а возвращают -1 с EAGAIN. Один медленный клиент не останавливает остальных.
+- По умолчанию epoll работает по уровню (level-triggered): пока данные есть, событие приходит снова. EPOLLET (по фронту) сообщает один раз - тогда обязательно крутить в цикле while до EAGAIN / EWOULDBLOCK не только read, но и accept, иначе пропущенные входящие соединения или остаток буфера зависнут.
+- Запись тоже может вернуть EAGAIN, когда буфер отправки полон: недописанное храните и ждите EPOLLOUT.
+- На этом устроены nginx, Redis, libuv (Node.js), libevent.
+
+## Конспект главы
+
+- В каналах pipe читатель получает EOF только после закрытия всех копий fd[1] и у родителя, и у ребёнка; для обмена памятью используют mmap (MAP_SHARED) и shm_open.
+- Любые общие изменяемые данные между потоками требуют мьютекса или атомиков C11 (с release/acquire на ARM); условные переменные всегда ждут в цикле while.
+- TCP — это поток байт без границ сообщений: ставь SO_REUSEADDR, htons(port), таймауты (SO_RCVTIMEO / poll) и защищайся от SIGPIPE (MSG_NOSIGNAL или SIG_IGN).
+- Для тысяч соединений используй неблокирующие сокеты (O_NONBLOCK) и epoll; в режиме EPOLLET вычитывай accept и read в цикле до EAGAIN.
+
+## Упражнения и разборы
+
+1. В примере с pipe и sort ребёнок забыл сделать close(fd[1]) перед execlp("sort", ...). Что произойдёт?
+Подсказка: когда read() из канала возвращает 0 (EOF)?
+Разбор и ответ: программа sort зависнет навсегда. Даже после того как родитель закрыл свой fd[1], в самом процессе sort остался открытый дескриптор записи fd[1] — ядро видит, что у канала всё ещё есть писатель, и никогда не отдаст EOF.
+Типичная ошибка: закрывать fd[1] только в родителе и забывать закрыть неиспользуемые концы канала в дочернем процессе.
+
+2. Почему проверку перед pthread_cond_wait нужно писать в while (count == 0), а не в if (count == 0)?
+Подсказка: назови две причины, по которым поток может проснуться, когда очередь всё ещё пуста.
+Разбор и ответ: во-первых, стандарт POSIX допускает ложные пробуждения (spurious wakeups) без сигнала. Во-вторых, между pthread_cond_signal и моментом, когда поток заново захватит мьютекс, другой поток-потребитель мог уже забрать последний элемент. Цикл while перепроверяет условие под мьютексом.
+Типичная ошибка: заменить while на if, решив, что при одном производителе и одном потребителе условие «точно истинно».
+
+3. На ARM поток А пишет data = 42; ready = 1; (обычный int или volatile int), а поток Б ждёт while (!ready); и читает data. Почему поток Б может прочитать 0?
+Подсказка: гарантирует ли volatile или слабая модель памяти ARM порядок видимости записей на другом ядре?
+Разбор и ответ: ядра ARM вправе переупорядочивать обычные записи и чтения в буфере записи: запись ready = 1 может стать видна другому ядру раньше data = 42. Нужен atomic_int с atomic_store_explicit(&ready, 1, memory_order_release) и atomic_load_explicit(&ready, memory_order_acquire).
+Типичная ошибка: переносить код с x86 (где TSO скрывает эту гонку) на Raspberry Pi и удивляться редким сбоям под нагрузкой.
+
+4. Сервер отправил клиенту по TCP два сообщения: write(s, "HELLO", 5) и write(s, "WORLD", 5). Что может вернуть первый read(s, buf, 100) на клиенте?
+Подсказка: помни, что TCP — это потоковый протокол, а не датаграммы.
+Разбор и ответ: read может вернуть всё что угодно от 1 до 10 байт: "H", "HELLO", "HELLOWOR" или "HELLOWORLD" сразу — ядро и сеть вольны склеивать и резать сегменты. Чтобы выделять сообщения, в протоколе задают разделитель (например, '\n') или префикс длины и читают в цикле до полной границы.
+Типичная ошибка: считать, что одному send() на сервере всегда соответствует ровно один recv() на клиенте.

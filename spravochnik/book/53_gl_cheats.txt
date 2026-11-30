@@ -1,0 +1,129 @@
+# Шпаргалка OpenGL
+
+Короткий список вызовов OpenGL 3.3 core и того, что они делают. Подробности - главы «OpenGL: как устроен» и «GLSL и шейдеры».
+
+## Кадр
+
+- glViewport(x, y, w, h) - куда в окне выводить NDC от -1 до 1.
+- glClearColor(r, g, b, a) - цвет очистки.
+- glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT) - очистить цвет и глубину.
+- glDrawArrays(режим, первая, сколько) - нарисовать вершины подряд.
+- glDrawElements(режим, сколько, GL_UNSIGNED_INT, смещение) - по буферу индексов.
+- glDrawArraysInstanced / glDrawElementsInstanced - много копий за один вызов (gl_InstanceID в шейдере).
+- Режимы: GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_LINES, GL_LINE_STRIP, GL_POINTS.
+
+## Буферы и вершины
+
+- glGenBuffers(n, ids), glDeleteBuffers.
+- glBindBuffer(GL_ARRAY_BUFFER, id) - вершины; GL_ELEMENT_ARRAY_BUFFER - индексы (запоминается в VAO); GL_UNIFORM_BUFFER - блок параметров.
+- glBufferData(цель, байт, данные, GL_STATIC_DRAW | GL_DYNAMIC_DRAW | GL_STREAM_DRAW) - выделить и залить.
+- glBufferSubData(цель, смещение, байт, данные) - обновить часть.
+- glGenVertexArrays, glBindVertexArray(vao) - описание формата вершин.
+- glVertexAttribPointer(номер, компонент, тип, нормировать, шаг, смещение) - где лежит атрибут.
+- glEnableVertexAttribArray(номер).
+- glVertexAttribDivisor(номер, 1) - атрибут на копию, а не на вершину.
+
+## Шейдеры
+
+- glCreateShader(GL_VERTEX_SHADER | GL_FRAGMENT_SHADER).
+- glShaderSource(s, 1, &текст, NULL), glCompileShader(s).
+- glGetShaderiv(s, GL_COMPILE_STATUS, &ok), glGetShaderInfoLog - ошибки компиляции.
+- glCreateProgram, glAttachShader, glLinkProgram, glGetProgramiv(GL_LINK_STATUS), glGetProgramInfoLog.
+- glUseProgram(p).
+- glGetUniformLocation(p, "имя") - номер uniform (-1, если его выбросил компилятор).
+- glUniform1f / 3f / 1i / Matrix4fv(место, 1, GL_FALSE, данные) - задать значение; GL_FALSE - матрица уже по столбцам.
+
+## Текстуры
+
+- glGenTextures, glActiveTexture(GL_TEXTURE0 + i), glBindTexture(GL_TEXTURE_2D, t).
+- glTexImage2D(цель, уровень, внутр.формат, w, h, 0, формат, тип, пиксели).
+- glGenerateMipmap(GL_TEXTURE_2D).
+- glTexParameteri: GL_TEXTURE_MIN_FILTER / MAG_FILTER = GL_NEAREST | GL_LINEAR | GL_LINEAR_MIPMAP_LINEAR; GL_TEXTURE_WRAP_S / T = GL_REPEAT | GL_CLAMP_TO_EDGE | GL_MIRRORED_REPEAT.
+- glUniform1i(место_sampler, i) - сэмплер читает текстурный блок i.
+- glPixelStorei(GL_UNPACK_ALIGNMENT, 1) - если строки картинки не кратны 4 байтам.
+
+## Состояние
+
+- glEnable / glDisable: GL_DEPTH_TEST, GL_CULL_FACE, GL_BLEND, GL_STENCIL_TEST, GL_SCISSOR_TEST, GL_MULTISAMPLE.
+- glDepthFunc(GL_LESS | GL_LEQUAL), glDepthMask(GL_FALSE) - не писать глубину (прозрачное).
+- glCullFace(GL_BACK), glFrontFace(GL_CCW).
+- glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA) - обычная прозрачность; (GL_ONE, GL_ONE) - сложение света.
+- glPolygonMode(GL_FRONT_AND_BACK, GL_LINE) - каркас (только настольный OpenGL).
+
+## Кадровые буферы
+
+- glGenFramebuffers, glBindFramebuffer(GL_FRAMEBUFFER, fb) - 0 значит экран.
+- glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0) - рисовать в текстуру.
+- glFramebufferRenderbuffer(..., GL_DEPTH_ATTACHMENT, ...) - буфер глубины.
+- glCheckFramebufferStatus == GL_FRAMEBUFFER_COMPLETE.
+- glBlitFramebuffer - скопировать (с масштабом) между буферами.
+
+## Ошибки и отладка
+
+!diag table Быстрая диагностика OpenGL
+Симптом|Частая причина|Что проверить
+Чёрный экран|шейдер/матрица|InfoLog, MVP
+Рябь граней|малый near|near >= 0.1
+Текстура 0|нет мипмапов|MIN_FILTER
+Рваные края|шаг stride|AttribPointer
+!end
+
+- glGetError() - GL_NO_ERROR, GL_INVALID_ENUM, GL_INVALID_VALUE, GL_INVALID_OPERATION, GL_OUT_OF_MEMORY. Ошибки копятся: вызывать в цикле, пока не GL_NO_ERROR.
+- glDebugMessageCallback (4.3) - драйвер сам сообщает о проблемах и медленных путях.
+- RenderDoc - снимок кадра: все вызовы, буферы, текстуры, шейдеры.
+
+## GLSL в одну строку
+
+- Типы: float vec2 vec3 vec4 int ivec* mat3 mat4 sampler2D.
+- Вход вершин: layout(location = 0) in vec3 aPos;
+- Выход вершинного: gl_Position (vec4 в координатах отсечения), out-переменные.
+- Выход фрагментного: out vec4 frag; (раньше gl_FragColor).
+- Встроенные: gl_FragCoord (пиксель), gl_VertexID, gl_InstanceID, gl_FrontFacing.
+- Функции: mix clamp smoothstep step fract mod dot cross normalize reflect refract length texture.
+- В GLSL ES первой строкой: #version 300 es и precision highp float;
+
+## Матрицы (glm)
+
+```
+glm::mat4 M = glm::translate(glm::mat4(1), pos)
+            * glm::rotate(glm::mat4(1), angle, axis);
+glm::mat4 V = glm::lookAt(eye, target, up);
+glm::mat4 P = glm::perspective(glm::radians(60.0f),
+                               w / (float) h, 0.1f, 100.0f);
+glUniformMatrix4fv(loc, 1, GL_FALSE, glm::value_ptr(P * V * M));
+```
+
+Порядок справа налево: сначала поворот, потом сдвиг. Ближняя плоскость не меньше 0.01-0.1: от отношения дальней к ближней зависит точность z-буфера.
+
+## Точность z-буфера и раскладка вершин
+
+Перспективный z-буфер хранит величину, пропорциональную 1/z, поэтому почти вся точность сосредоточена рядом с ближней плоскостью near. При 24-битном буфере и near = 0,001, far = 1000 половина всех 16,7 млн уровней глубины тратится на первые 2 миллиметра от камеры, а вдали возникает мерцание совпадающих поверхностей (z-fighting). Подняв near до 0,1, мы выигрываем точность вдали в 100 раз (до 6-7 лишних бит).
+
+Пример раскладки чередующихся атрибутов в одном VBO: позиция vec3 (12 байт) + нормаль vec3 (12 байт) + UV vec2 (8 байт). Итого шаг stride = 32 байта, смещения 0, 12 и 24. Чередование (interleaved) быстрее отдельных буферов, потому что данные одной вершины лежат в одной линии кеша видеокарты.
+
+Минимальный чек-лист рендера в текстуру (FBO): создать FBO, прикрепить цветовую текстуру (GL_COLOR_ATTACHMENT0) и буфер глубины (renderbuffer), проверить glCheckFramebufferStatus == GL_FRAMEBUFFER_COMPLETE, выставить glViewport(0, 0, texW, texH), нарисовать, вернуть glBindFramebuffer(GL_FRAMEBUFFER, 0) и прежний glViewport.
+
+## Конспект главы
+
+- Кадр строится тремя шагами: glViewport + glClear (цвет и глубина), привязка программы/VAO/текстур и вызов glDrawArrays / glDrawElements.
+- VAO сохраняет привязку атрибутов (glVertexAttribPointer) и индексного буфера EBO; данные вершин выгоднее упаковывать с чередованием (interleaved).
+- Привязка текстуры состоит из двух шагов: glActiveTexture(GL_TEXTURE0 + i) + glBindTexture и передачи номера блока i в uniform-сэмплер.
+- Ближняя плоскость перспективы near критична для точности 24-битного z-буфера: чем больше отношение far / near, тем сильнее z-fighting вдали.
+- Ошибки glGetError() вычитывают в цикле до GL_NO_ERROR, а на OpenGL 4.3 подключают glDebugMessageCallback и инспектор RenderDoc.
+
+## Упражнения и разборы
+
+1. Картинка RGB (3 байта на пиксель) шириной 103 пикселя после загрузки через glTexImage2D отображается скошенной диагональными полосами. Какой вызов исправит это?
+Подсказка: по умолчанию OpenGL ожидает, что длина каждой строки изображения в памяти кратна 4 байтам.
+Разбор и ответ: длина строки 103 × 3 = 309 байт не делится на 4 (ближайшее кратное - 312). OpenGL сдвигает чтение каждой следующей строки на 3 лишних байта, и картинка «едет» по диагонали. Перед glTexImage2D нужно вызвать glPixelStorei(GL_UNPACK_ALIGNMENT, 1).
+Типичная ошибка: переводить картинку в ширину степени двойки, когда для OpenGL 3.3 достаточно одной строки настройки выравнивания.
+
+2. Почему при настройке двух текстур (диффузной на слоте 0 и карты нормалей на слоте 1) обе текстуры в шейдере внезапно показывают одну и ту же картинку?
+Подсказка: посмотри, какие значения по умолчанию имеют все uniform-переменные sampler2D после линковки шейдера.
+Разбор и ответ: по умолчанию все сэмплеры равны 0, то есть читают из GL_TEXTURE0. Если ты привязал карту нормалей к GL_TEXTURE1, но забыл вызвать glUniform1i(locNormal, 1), шейдер продолжит читать из слота 0.
+Типичная ошибка: передавать в glUniform1i идентификатор текстуры texId (например, 2) вместо номера текстурного блока (0 или 1).
+
+3. После рендера карты теней 512 × 512 в FBO и возврата к экрану (glBindFramebuffer(GL_FRAMEBUFFER, 0)) вся сцена на экране 1280 × 720 сжалась в маленький прямоугольник в левом нижнем углу. Что забыли?
+Подсказка: сохраняет ли объект FBO внутри себя размер области вывода glViewport?
+Разбор и ответ: нет, glViewport - глобальное состояние контекста. Перед рисованием в FBO его выставили в (0, 0, 512, 512), а после переключения обратно на экранный буфер 0 забыли вернуть glViewport(0, 0, 1280, 720).
+Типичная ошибка: менять размер окна или FBO без обновления матрицы проекции (соотношения сторон w / h) и glViewport.

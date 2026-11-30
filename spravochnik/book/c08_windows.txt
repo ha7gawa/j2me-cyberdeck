@@ -1,0 +1,245 @@
+# C и Windows API
+
+Коротко о том, как те же задачи - файлы, процессы, потоки, сеть - решаются в Windows. Подробно Windows здесь не разбирается: глава нужна, чтобы прочитать чужой код и перенести свой.
+
+> На Raspberry Pi этот код не запускается. Пример win.c собран и запущен на ПК с Windows 11: MinGW-w64 gcc 13 из MSYS2 (gcc -std=c17 -Wall -Wextra -O2 win.c -lws2_32). С MSVC (cl) этот файл не проверялся. Выводы ниже настоящие.
+
+## Как устроен Win32 API
+
+- Объекты ядра (файл, процесс, поток, событие, мьютекс) представлены типом HANDLE. Закрываются одной функцией CloseHandle.
+- Функции возвращают BOOL (TRUE - успех) или HANDLE. Причина ошибки - GetLastError(), аналог errno.
+- Неудача у разных функций выглядит по-разному: CreateFile возвращает INVALID_HANDLE_VALUE (то есть -1), а CreateThread и OpenProcess - NULL. Проверяйте по документации каждой.
+- Строки: у большинства функций две версии. CreateFileA - байтовые строки в кодовой странице системы (у русской Windows - 1251), CreateFileW - UTF-16 (wchar_t, 2 байта). Без суффикса - макрос, выбирающий по UNICODE. Для новых программ - W-версии и L"строки", либо UTF-8 через манифест приложения (activeCodePage, Windows 10 1903+).
+- Типы с большой буквы: DWORD (32 бита без знака), WORD, BYTE, LPCSTR (const char *), LPVOID (void *).
+- WIN32_LEAN_AND_MEAN перед windows.h отключает редкие заголовки и ускоряет сборку. winsock2.h подключается до windows.h.
+
+## Ошибки
+
+```
+static void print_error(const char *what)
+{
+    DWORD e = GetLastError();
+    char msg[256];
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM |
+                   FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e,
+                   0, msg, sizeof msg, NULL);
+    fprintf(stderr, "%s: error %lu: %s", what, e, msg);
+}
+```
+
+```
+CreateFile(no\such\file): error 3: Системе не удается
+найти указанный путь.
+```
+
+Текст на языке системы. Частые коды: 2 - файл не найден, 3 - путь не найден, 5 - доступ запрещён, 32 - файл занят другим процессом, 87 - неверный параметр. Утилита certutil -error 5 или net helpmsg 5 расшифрует код.
+
+## Файлы
+
+```
+HANDLE h = CreateFileA("demo.txt", GENERIC_WRITE, 0,
+                       NULL, CREATE_ALWAYS,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+if (h == INVALID_HANDLE_VALUE) { print_error("..."); }
+const char text[] = "hello from WriteFile\r\n";
+DWORD done;
+WriteFile(h, text, sizeof text - 1, &done, NULL);
+CloseHandle(h);
+
+h = CreateFileA("demo.txt", GENERIC_READ,
+                FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL, NULL);
+char buf[64];
+ReadFile(h, buf, sizeof buf - 1, &done, NULL);
+buf[done] = '\0';
+CloseHandle(h);
+DeleteFileA("demo.txt");
+```
+
+```
+read 22 bytes: hello from WriteFile
+```
+
+- Пятый параметр - что делать, если файл есть или нет: CREATE_NEW (как O_CREAT|O_EXCL), CREATE_ALWAYS (O_CREAT|O_TRUNC), OPEN_EXISTING, OPEN_ALWAYS, TRUNCATE_EXISTING.
+- Третий - режим совместного доступа (FILE_SHARE_READ, _WRITE, _DELETE). 0 - файл заблокирован, пока открыт. Без FILE_SHARE_DELETE открытый файл в Windows нельзя удалить, а в Linux удалить можно всегда.
+- Пути: и \ и / работают в большинстве функций; длиннее 260 символов (MAX_PATH) - префикс \\?\ или настройка длинных путей.
+- В C-коде \ внутри строки удваивается: "C:\\temp\\a.txt".
+- fopen и стандартный stdio работают и в Windows; в текстовом режиме ("r", "w") \n превращается в \r\n и обратно. Для двоичных данных - всегда "rb", "wb".
+
+## Процессы
+
+!diag flow Запуск процесса в Win32
+Собрать изменяемую строку cmd[]
+CreateProcessA/W(..., cmd, ..., &pi)
+WaitForSingleObject(pi.hProcess, INFINITE)
+GetExitCodeProcess(pi.hProcess, &code)
+CloseHandle(pi.hThread) + CloseHandle(pi.hProcess)
+!end
+
+fork в Windows нет. Новый процесс создаётся сразу с программой:
+
+```
+STARTUPINFOA si = { .cb = sizeof si };
+PROCESS_INFORMATION pi;
+char cmd[] = "cmd.exe /c exit 3";  /* изменяемая строка! */
+if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0,
+                    NULL, NULL, &si, &pi)) {
+    print_error("CreateProcess");
+}
+WaitForSingleObject(pi.hProcess, INFINITE);
+DWORD code;
+GetExitCodeProcess(pi.hProcess, &code);
+CloseHandle(pi.hThread);
+CloseHandle(pi.hProcess);
+```
+
+```
+child pid 24432 exit code 3
+```
+
+- Командная строка - одна строка, а не массив аргументов. Разбивает её на argv сама запускаемая программа, по своим правилам кавычек. Отсюда целый класс ошибок внедрения аргументов: экранируйте аргументы с пробелами и кавычками или не собирайте командную строку из внешних данных.
+- CreateProcessW может изменить переданную строку, поэтому литерал передавать нельзя.
+- Если первый параметр NULL, а путь в строке без кавычек и с пробелами (C:\Program Files\...), Windows пробует C:\Program.exe - классическая уязвимость «unquoted path».
+- Закрывайте оба дескриптора из PROCESS_INFORMATION, иначе утечка.
+
+## Потоки и синхронизация
+
+```
+static volatile LONG counter;
+static CRITICAL_SECTION cs;
+static long plain_locked;
+
+static DWORD WINAPI worker(LPVOID arg)
+{
+    for (int i = 0; i < 100000; i++) {
+        InterlockedIncrement(&counter);  /* атомарно */
+        EnterCriticalSection(&cs);
+        plain_locked++;
+        LeaveCriticalSection(&cs);
+    }
+    return 0;
+}
+
+HANDLE t[4];
+InitializeCriticalSection(&cs);
+for (int i = 0; i < 4; i++)
+    t[i] = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+WaitForMultipleObjects(4, t, TRUE, INFINITE);
+for (int i = 0; i < 4; i++)
+    CloseHandle(t[i]);
+DeleteCriticalSection(&cs);
+```
+
+```
+interlocked 400000, critical section 400000
+```
+
+- CRITICAL_SECTION - мьютекс внутри процесса; SRWLOCK - легче и с режимом чтения; CONDITION_VARIABLE - условная переменная; Interlocked* - атомарные операции.
+- Mutex, Event, Semaphore через CreateMutex и т.п. - объекты ядра: медленнее, но работают между процессами и в WaitForMultipleObjects.
+- Если поток вызывает функции CRT (printf, malloc) и собран MSVC со старой CRT, рекомендовали _beginthreadex вместо CreateThread. С современной UCRT это не критично, но _beginthreadex по-прежнему безопасный выбор.
+- stdatomic.h и threads.h в MSVC появились только в Visual Studio 2022 (атомики - за флагом /experimental:c11atomics); в MinGW они есть.
+
+## Сокеты: Winsock
+
+Почти как BSD-сокеты, с отличиями:
+
+```
+WSADATA wsa;
+WSAStartup(MAKEWORD(2, 2), &wsa);     /* обязательно */
+SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+struct sockaddr_in a = { .sin_family = AF_INET };
+inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+a.sin_port = 0;                       /* любой свободный */
+bind(ls, (struct sockaddr *)&a, sizeof a);
+int len = sizeof a;
+getsockname(ls, (struct sockaddr *)&a, &len);
+listen(ls, 1);
+/* ... поток с accept/recv/send ... */
+SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+if (connect(s, (struct sockaddr *)&a, sizeof a) ==
+    SOCKET_ERROR)
+    printf("WSA error %d\n", WSAGetLastError());
+send(s, "ping", 4, 0);
+recv(s, buf, sizeof buf - 1, 0);
+closesocket(s);                       /* не close! */
+WSACleanup();
+```
+
+```
+port 56430, echo: ping
+```
+
+- SOCKET - беззнаковый тип, а не int; ошибка - INVALID_SOCKET и SOCKET_ERROR, причина - WSAGetLastError (не errno).
+- closesocket вместо close, ioctlsocket вместо fcntl для неблокирующего режима.
+- read и write к сокету не работают - только recv и send.
+- Сборка: -lws2_32 (MinGW) или ws2_32.lib (MSVC).
+- poll есть как WSAPoll; для тысяч соединений - IOCP (порты завершения) или библиотека libuv поверх них.
+
+## POSIX и Windows рядом
+
+!diag table Соответствие POSIX и Win32
+Задача|POSIX|Win32
+Файлы|open/read|CreateFile
+Ошибки|errno|GetLastError
+Процесс|fork+exec|CreateProcess
+Замок|mutex|CRIT_SECTION
+Сокеты|close|closesocket
+!end
+
+```
+POSIX                  Windows
+open/read/write/close  CreateFile/ReadFile/
+                       WriteFile/CloseHandle
+errno, strerror        GetLastError, FormatMessage
+fork + exec            CreateProcess
+waitpid                WaitForSingleObject +
+                       GetExitCodeProcess
+pthread_create         CreateThread/_beginthreadex
+pthread_mutex          CRITICAL_SECTION, SRWLOCK
+pthread_cond           CONDITION_VARIABLE
+atomics (C11)          Interlocked*
+mmap                   CreateFileMapping +
+                       MapViewOfFile
+dlopen/dlsym           LoadLibrary/GetProcAddress
+.so                    .dll (+ .lib для компоновки)
+signals                SetConsoleCtrlHandler, SEH
+epoll                  IOCP
+/ в путях              \ (и / почти везде)
+UTF-8                  UTF-16 (W-функции)
+long = 64 бита         long = 32 бита (LLP64)
+```
+
+> Загрузка DLL: если программа вызывает LoadLibrary("x.dll") без полного пути, Windows может найти подложенную x.dll в каталоге программы или текущем (DLL hijacking). Используйте полные пути или SetDefaultDllDirectories и LoadLibraryEx с LOAD_LIBRARY_SEARCH_SYSTEM32.
+
+## Драйверы Windows
+
+Драйверы пишутся на C с Windows Driver Kit (WDK), обычно на каркасе KMDF. Ядро 64-битной Windows загружает только подписанные драйверы: для разработки - тестовый режим (bcdedit /set testsigning on, Secure Boot при этом надо выключить), для распространения - подпись Microsoft через портал разработчиков оборудования. Ошибка в драйвере - синий экран, поэтому отладка идёт WinDbg с другого компьютера или виртуальной машины. В справочнике драйверы Windows не разбираются.
+
+## Конспект главы
+
+- В Win32 почти все ресурсы ядра представлены типом HANDLE и закрываются через CloseHandle; код ошибки берётся из GetLastError() (для сокетов — WSAGetLastError()).
+- Ошибочное значение зависит от функции: CreateFile возвращает INVALID_HANDLE_VALUE (-1), а CreateThread и OpenProcess — NULL; для строк с кириллицей используй W-функции (UTF-16).
+- Вместо fork+exec работает CreateProcess с изменяемой командной строкой; обязательно закрывай оба дескриптора (hProcess и hThread) и заключай пути с пробелами в кавычки.
+- Winsock требует WSAStartup/WSACleanup, беззнакового типа SOCKET, функций send/recv и closesocket вместо close, а также линковки с ws2_32.
+
+## Упражнения и разборы
+
+1. Код проверяет HANDLE h = CreateFileA(...); if (h == NULL) return -1; и падает позже при чтении несуществующего файла. В чём ошибка?
+Подсказка: какое именно значение возвращает CreateFile при ошибке?
+Разбор и ответ: CreateFile возвращает INVALID_HANDLE_VALUE (то есть (HANDLE)-1), а не NULL. Условие h == NULL оказывается ложным, и программа передаёт -1 в ReadFile. Всегда проверяй if (h == INVALID_HANDLE_VALUE).
+Типичная ошибка: проверять все HANDLE одинаково на NULL, не сверяясь с документацией конкретной функции Win32.
+
+2. Почему вызов CreateProcessW(NULL, L"cmd.exe /c dir", ...) вызывает падение (Access Violation)?
+Подсказка: в какой секции памяти лежит строковый литерал и что CreateProcessW имеет право с ним делать?
+Разбор и ответ: CreateProcessW может временно модифицировать переданный буфер командной строки во время разбора. Строковый литерал L"..." лежит в памяти только для чтения (.rodata), поэтому запись туда вызывает краш. Передавай изменяемый массив: wchar_t cmd[] = L"cmd.exe /c dir";.
+Типичная ошибка: приводить литерал через (LPWSTR)L"..." чтобы убрать предупреждение компилятора вместо копирования в массив.
+
+3. При переносе сетевого кода с Linux на Windows программа не собирается или не работает: close(s) даёт ошибку, а socket() возвращает INVALID_SOCKET с кодом 10093. Что забыто?
+Подсказка: проверь инициализацию библиотеки Winsock, имя функции закрытия сокета и флаг линковки.
+Разбор и ответ: код 10093 — это WSANOTINITIALISED: не вызван WSAStartup(MAKEWORD(2, 2), &wsa) до создания сокета. Кроме того, сокет в Windows закрывается через closesocket(s) (а не close), данные передаются через send/recv, а при сборке нужен флаг -lws2_32 (или ws2_32.lib).
+Типичная ошибка: проверять код ошибки Winsock через errno вместо WSAGetLastError() и сравнивать беззнаковый SOCKET с < 0.
+
+4. Почему код, хранящий указатель в типе long, работал на 64-битном Linux, но стал падать на 64-битной Windows?
+Подсказка: сравни модели данных LP64 (Linux) и LLP64 (Windows x64).
+Разбор и ответ: в Linux x86-64/aarch64 размер long равен 8 байт (совпадает с указателем), а в Windows x64 long остаётся 4-байтным, поэтому старшие 32 бита адреса отрезаются. Переносимый тип для хранения адреса — intptr_t или uintptr_t из stdint.h.
+Типичная ошибка: заменять long на int или не включать -Wpointer-to-int-cast при сборке под Windows.

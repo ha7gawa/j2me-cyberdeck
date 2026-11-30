@@ -1,0 +1,312 @@
+# SQL: запросы
+
+SQL (Structured Query Language, 1974, IBM) - язык, на котором программы разговаривают с реляционными базами данных: PostgreSQL, MS SQL Server, Oracle, MySQL, SQLite. Пятьдесят лет, а замены нет: на нём держатся банки, CRM, сайты и сам телефон (Android и iPhone хранят контакты и сообщения в SQLite).
+
+Все запросы и ответы главы - настоящие: выполнены в SQLite (Python, модуль sqlite3) на учебной базе ниже. Где синтаксис PostgreSQL или MS SQL отличается - сказано отдельно.
+
+## Реляционная модель
+
+- Таблица (отношение) - набор строк одинаковой формы.
+- Столбец - имя и тип: integer, text, date, numeric.
+- Строка - одна запись. Порядка строк у таблицы нет: без order by база вправе вернуть их как угодно.
+- Первичный ключ (primary key) - столбец, однозначно задающий строку.
+- Внешний ключ (foreign key) - ссылка на строку другой таблицы. База не даст сослаться на несуществующую.
+
+Учебная база:
+
+```
+create table clients (
+  id integer primary key,
+  name text not null,
+  city text not null
+);
+create table orders (
+  id integer primary key,
+  client_id integer not null references clients(id),
+  created text not null,
+  total integer not null
+);
+create table items (
+  order_id integer not null references orders(id),
+  product text not null,
+  qty integer not null,
+  price integer not null
+);
+```
+
+- clients: 1 Анна (Москва), 2 Борис (Казань), 3 Вера (Москва), 4 Глеб (Томск).
+- orders: 10 Анна 2026-01-05 1500; 11 Анна 2026-02-10 700; 12 Борис 2026-02-11 3200; 13 Вера 2026-03-01 900; 14 Борис 2026-03-15 400.
+
+Почему заказы в отдельной таблице, а не столбцами «заказ1, заказ2» у клиента: у клиента может быть сколько угодно заказов, а данные не должны повторяться. Это нормализация: каждый факт хранится в одном месте.
+
+## SELECT
+
+!diag chart Порядок SQL-запроса
+/FROM + JOIN/
+[WHERE (строки)]
+[GROUP BY]
+<HAVING?> | Мимо
+[SELECT]
+[ORDER + LIMIT]
+(Таблица)
+!end
+
+```
+select name, city from clients
+where city = 'Москва'
+order by name
+--
+Анна | Москва
+Вера | Москва
+```
+
+Порядок, в котором база логически выполняет запрос, не совпадает с порядком слов:
+
+```
+1. from, join    откуда
+2. where         отбор строк
+3. group by      группировка
+4. having        отбор групп
+5. select        какие столбцы, вычисления
+6. order by      сортировка
+7. limit/offset  сколько
+```
+
+Отсюда частая ошибка: псевдоним из select нельзя использовать в where (where выполняется раньше), а в order by - можно.
+
+## JOIN: соединение таблиц
+
+!diag table Виды JOIN
+Тип|Слева|Справа
+INNER|совпал|совпал
+LEFT|все|или NULL
+RIGHT|или NULL|все
+FULL|все|все
+!end
+
+```
+select c.name, o.id, o.total
+from clients c
+join orders o on o.client_id = c.id
+order by o.id
+--
+Анна  | 10 | 1500
+Анна  | 11 | 700
+Борис | 12 | 3200
+Вера  | 13 | 900
+Борис | 14 | 400
+```
+
+- join (inner join) - только пары, для которых выполнено условие. Глеба нет: у него нет заказов.
+- left join - все строки слева, справа - совпавшие или NULL.
+- right join - наоборот, full join - все с обеих сторон.
+- cross join - каждая с каждой (декартово произведение): 1000 × 1000 = миллион строк. Забыл условие соединения - получил его случайно.
+
+## Группировка и агрегаты
+
+```
+select c.name, count(o.id) as orders,
+       coalesce(sum(o.total), 0) as spent
+from clients c
+left join orders o on o.client_id = c.id
+group by c.id, c.name
+order by spent desc
+--
+Борис | 2 | 3600
+Анна  | 2 | 2200
+Вера  | 1 | 900
+Глеб  | 0 | 0
+```
+
+- count(*), count(столбец), sum, avg, min, max.
+- count(o.id), а не count(*): у Глеба одна строка из left join с NULL вместо заказа. count(*) дал бы 1.
+- coalesce(x, 0) - первое не-NULL значение: сумма пустого множества - NULL, а не 0.
+- В select при group by - только столбцы группировки и агрегаты. MySQL в старом режиме разрешал другие и возвращал случайное значение из группы.
+
+having - условие на группы, а не на строки:
+
+```
+select client_id, sum(total) as s
+from orders
+group by client_id
+having sum(total) > 1000
+--
+1 | 2200
+2 | 3600
+```
+
+## Подзапросы и EXISTS
+
+Клиенты без заказов:
+
+```
+select name from clients c
+where not exists (
+  select 1 from orders o where o.client_id = c.id)
+--
+Глеб
+```
+
+not exists надёжнее, чем not in (select ...): если в подзапросе окажется хоть один NULL, not in вернёт пустоту (см. ниже про NULL).
+
+## NULL - «неизвестно»
+
+NULL - не ноль и не пустая строка, а отсутствие значения. Любое сравнение с ним - тоже «неизвестно»:
+
+```
+select (null = null) as eq,
+       (null is null) as is_null,
+       (1 not in (2, null)) as not_in
+--
+NULL | 1 | NULL
+```
+
+- проверять только is null / is not null;
+- 1 not in (2, NULL) - не «истина», а NULL: «а вдруг неизвестное значение равно 1?». where такую строку отбросит;
+- count(столбец) не считает NULL, count(*) считает (5 строк, но городов 4 в тесте с добавленным NULL);
+- в MS SQL пустая строка и NULL разные, в Oracle пустая строка и есть NULL.
+
+## CASE
+
+```
+select id, total,
+  case when total >= 1000 then 'крупный'
+       when total >= 500 then 'средний'
+       else 'мелкий' end as size
+from orders
+--
+10 | 1500 | крупный
+11 | 700  | средний
+14 | 400  | мелкий ...
+```
+
+## CTE: WITH
+
+Именованный подзапрос - читается сверху вниз, как программа:
+
+```
+with monthly as (
+  select substr(created, 1, 7) as month,
+         sum(total) as revenue
+  from orders
+  group by month
+)
+select month, revenue,
+       sum(revenue) over (order by month) as running
+from monthly
+order by month
+--
+2026-01 | 1500 | 1500
+2026-02 | 3900 | 5400
+2026-03 | 1300 | 6700
+```
+
+substr(created, 1, 7) - в SQLite даты хранятся текстом. В PostgreSQL - date_trunc('month', created), в MS SQL - format(created, 'yyyy-MM') или datefromparts.
+
+Рекурсивный CTE - деревья (подразделения, категории, комментарии) и последовательности:
+
+```
+with recursive n(x) as (
+  select 1
+  union all
+  select x + 1 from n where x < 5
+)
+select group_concat(x, ',') from n
+--
+1,2,3,4,5
+```
+
+В MS SQL слово recursive не пишут, а group_concat там - string_agg (и в PostgreSQL тоже).
+
+## Оконные функции
+
+Агрегат без схлопывания строк: каждая строка видит «окно» соседних.
+
+```
+select client_id, id, total,
+  row_number() over (partition by client_id
+                     order by total desc) as rn
+from orders
+order by client_id, rn
+--
+1 | 10 | 1500 | 1
+1 | 11 | 700  | 2
+2 | 12 | 3200 | 1
+2 | 14 | 400  | 2
+3 | 13 | 900  | 1
+```
+
+- partition by - на какие группы делить;
+- order by внутри over - порядок в группе;
+- row_number, rank, dense_rank - номера;
+- lag(x) / lead(x) - значение из предыдущей / следующей строки (разница с прошлым месяцем);
+- sum(x) over (order by ...) - нарастающий итог (в примере с CTE выше).
+
+Частая задача - последний заказ каждого клиента:
+
+```
+select client_id, id, created, total from (
+  select o.*, row_number() over (
+    partition by client_id order by created desc) as rn
+  from orders o
+) where rn = 1
+--
+1 | 11 | 2026-02-10 | 700
+2 | 14 | 2026-03-15 | 400
+3 | 13 | 2026-03-01 | 900
+```
+
+В PostgreSQL подзапросу во from нужен псевдоним: ) as t where rn = 1. Там же есть короткий способ: select distinct on (client_id) ... order by client_id, created desc.
+
+## Изменение данных
+
+```
+insert into clients (id, name, city) values (5, 'Дина', 'Омск');
+update orders set total = total - 100 where id = 14;
+delete from orders where created < '2025-01-01';
+```
+
+- update и delete без where меняют всю таблицу. Привычка: сначала написать select с тем же where и посмотреть, что попадёт.
+- Вставка или обновление (upsert): в PostgreSQL и SQLite - insert ... on conflict (id) do update set ..., в MS SQL - merge.
+- returning (PostgreSQL, SQLite) / output (MS SQL) - получить вставленные строки, например новый id.
+
+## Ограничения
+
+```
+check (total >= 0)
+unique (email)
+not null
+references clients(id) on delete restrict
+```
+
+Ограничения - последняя линия обороны: даже если в коде ошибка, база не примет мусор. Проверять в коде и в базе - не дублирование, а глубокая оборона.
+
+## Конспект главы
+
+- SQL пишется начиная с SELECT, но логически выполняется в порядке: FROM/JOIN -> WHERE -> GROUP BY -> HAVING -> SELECT -> ORDER BY -> LIMIT.
+- INNER JOIN оставляет только совпавшие пары, LEFT JOIN сохраняет все строки левой таблицы (с NULL справа, если пары нет).
+- NULL означает «неизвестно»: любое сравнение с ним даёт UNKNOWN — проверяй только IS NULL / IS NOT NULL, а вместо NOT IN используй NOT EXISTS.
+- WHERE фильтрует строки до группировки, HAVING — уже агрегированные группы; CTE (WITH) делает сложные запросы читаемыми.
+- Оконные функции (OVER, PARTITION BY, ROW_NUMBER, LAG) считают агрегаты по окну строк без схлопывания таблицы.
+
+## Упражнения и разборы
+
+1. Найди город, где клиенты потратили больше всего.
+Подсказка: соедини clients и orders, сгруппируй по городу, отсортируй по сумме по убыванию и возьми первую строку.
+Разбор и ответ: select c.city, sum(o.total) as spent from clients c join orders o on o.client_id = c.id group by c.city order by spent desc limit 1. На учебной базе: Казань — 3600 (Борис: 3200 + 400), Москва — 3100 (Анна 2200 + Вера 900).
+Типичная ошибка: забыть group by c.city или фильтровать сумму в where вместо having.
+
+2. Для каждого заказа выведи разницу с предыдущим заказом того же клиента (lag).
+Подсказка: задай окно с partition by client_id и order by created, id, затем вычти lag(total) из total.
+Разбор и ответ: select client_id, id, total, total - lag(total) over (partition by client_id order by created, id) as diff from orders order by client_id, created, id. У первого заказа каждого клиента diff будет NULL (предыдущего нет).
+Типичная ошибка: забыть partition by client_id — тогда lag сравнит заказ клиента с заказом чужого клиента.
+
+3. Выведи клиентов, которые покупали и чай, и кофе (items, group by, having count(distinct product) = 2).
+Подсказка: сначала отбери в where только строки с 'чай' и 'кофе', затем посчитай число разных товаров у каждого клиента.
+Разбор и ответ: select o.client_id from orders o join items i on i.order_id = o.id where i.product in ('чай', 'кофе') group by o.client_id having count(distinct i.product) = 2.
+Типичная ошибка: написать count(*) = 2 без distinct — тогда подойдёт клиент, купивший чай дважды и ни разу кофе.
+
+4. Перепиши «последний заказ» без оконных функций (через подзапрос с max) и сравни, что будет при двух заказах в один день.
+Подсказка: найди max(created) для каждого client_id в подзапросе и соедини с orders по (client_id, created).
+Разбор и ответ: select o.* from orders o join (select client_id, max(created) as last_dt from orders group by client_id) m on m.client_id = o.client_id and m.last_dt = o.created. Если у клиента два заказа в один день, этот запрос вернёт оба, а row_number() с order by created desc, id desc — ровно один.
+Типичная ошибка: считать, что max(created) уникален на клиента, и ломать логику приложения дублями.

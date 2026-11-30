@@ -1,0 +1,309 @@
+# Linux: администрирование
+
+Как управлять программами, службами, пользователями, пакетами, сетью и расписанием на сервере. Команды для Debian/Ubuntu; для RHEL-семейства отличия указаны.
+
+## Процессы
+
+```
+ps aux              все процессы
+ps auxf             деревом: кто кого запустил
+ps -ef | grep nginx найти процесс
+pgrep -a nginx      то же проще
+top                 живой список (q - выход, P - по процессору, M - по памяти)
+htop                удобнее (если установлен)
+```
+
+Столбцы ps aux: USER - чей, PID - номер, %CPU, %MEM, VSZ (виртуальная память), RSS (реально в памяти), STAT - состояние (R работает, S спит, D ждёт диска - не убить, Z зомби - завершился, а родитель не забрал код), START, COMMAND.
+
+## Сигналы
+
+!diag table Сигналы процессам
+Сигнал|Код|Действие
+HUP|1|Перечитать
+INT|2|Ctrl+C
+TERM|15|Мягкий стоп
+KILL|9|Убить сразу
+!end
+
+```
+kill 1234           послать TERM: «пожалуйста, завершись»
+kill -9 1234        KILL: убить немедленно, без уборки
+kill -HUP 1234      многие службы перечитывают настройки
+pkill -f 'python app.py'   по имени
+```
+
+Сначала TERM, подождать, и только потом -9: программа под -9 не успеет сохранить данные и удалить временные файлы.
+
+## Фон и приоритет
+
+```
+long_task &         запустить в фоне
+jobs                фоновые задачи этой оболочки
+fg %1 / bg %1       вернуть / продолжить в фоне
+nohup cmd &         не умирать при выходе из сессии
+nice -n 10 cmd      с пониженным приоритетом
+renice 10 -p 1234   изменить приоритет
+```
+
+Для долгих задач на сервере - tmux или screen: сессия живёт, даже если соединение SSH оборвалось. tmux new -s work, отключиться Ctrl+B d, вернуться tmux attach -t work.
+
+## Службы: systemd
+
+Службы (веб-сервер, база, SSH) запускает и следит за ними systemd.
+
+```
+systemctl status nginx       состояние, PID, последние строки журнала
+sudo systemctl start nginx   запустить
+sudo systemctl stop nginx    остановить
+sudo systemctl restart nginx перезапустить
+sudo systemctl reload nginx  перечитать настройки без остановки
+sudo systemctl enable nginx  запускать при загрузке
+sudo systemctl disable nginx
+systemctl --failed           что упало (на Pi из примера: smartmontools - нет SMART у SD-карты)
+systemctl list-units --type=service
+```
+
+## Своя служба
+
+Файл /etc/systemd/system/myapp.service:
+
+```
+[Unit]
+Description=My application
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=myapp
+WorkingDirectory=/opt/myapp
+ExecStart=/opt/myapp/bin/server --port 8080
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/myapp
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```
+sudo systemctl daemon-reload      перечитать файлы служб
+sudo systemctl enable --now myapp включить и запустить
+journalctl -u myapp -f            следить за журналом
+```
+
+- User - не root: взлом программы не даст права на всю систему.
+- Restart=on-failure - упала - перезапустить.
+- Protect*, NoNewPrivileges - песочница (глава «Сети, Linux, журналы, инциденты»).
+- systemd-analyze security myapp - оценка изоляции. На Raspberry Pi с Debian 13 стандартная служба SSH получила «Overall exposure level for ssh.service: 9.6 UNSAFE» - она по своей природе запускает оболочки пользователей и почти не изолирована. Своим службам такая оценка не нужна: добавляй Protect* и смотри, как число падает.
+
+## Журналы
+
+```
+journalctl                     весь журнал
+journalctl -u nginx            одной службы
+journalctl -u nginx --since "1 hour ago"
+journalctl -u ssh -n 3         последние 3 строки SSH
+journalctl -p err -b           ошибки с последней загрузки
+journalctl -f                  следить
+journalctl -k                  сообщения ядра (как dmesg)
+journalctl --disk-usage        сколько занимает
+```
+
+Пример настоящей строки журнала SSH (Raspberry Pi):
+
+```
+Nov 25 18:50:09 pi sshd-session[81085]: Accepted publickey
+  for test from 192.168.1.3 port 63849 ssh2: ED25519 SHA256:K9h2...
+```
+
+Вход по ключу Ed25519 (глава «Подписи Ed25519»), с какого адреса и порта.
+
+Классические файлы - в /var/log: syslog (или messages в RHEL), auth.log (secure), nginx/, postgresql/.
+
+Ротация: logrotate раз в сутки сжимает старые журналы и удаляет совсем старые (/etc/logrotate.d/).
+
+## Пакеты
+
+Debian / Ubuntu:
+
+```
+sudo apt update              обновить списки пакетов
+sudo apt upgrade             обновить установленное
+sudo apt install nginx       установить
+sudo apt remove nginx        удалить (настройки остаются)
+sudo apt purge nginx         удалить с настройками
+apt search postgres          найти
+apt show nginx               описание
+dpkg -l | grep nginx         установлен ли
+dpkg -L nginx                какие файлы поставил
+```
+
+RHEL / Rocky / Fedora: dnf install, dnf update, dnf remove, dnf search, rpm -qa, rpm -ql.
+
+Пакеты подписаны ключами репозитория (глава «Подписи Ed25519»): менеджер не установит подменённый пакет. Подключать сторонние репозитории - значит доверять их ключам.
+
+## Пользователи и группы
+
+```
+sudo adduser bob             создать (с домашним каталогом, спросит пароль)
+sudo usermod -aG sudo bob    добавить в группу sudo (в RHEL - wheel)
+sudo usermod -aG docker bob  -a обязательно: без него группы ЗАМЕНЯТСЯ
+sudo passwd bob              сменить пароль
+sudo deluser bob             удалить
+groups bob / id bob          в каких группах
+sudo -u postgres psql        выполнить от другого пользователя
+```
+
+Файлы:
+- /etc/passwd - пользователи (имя, uid, gid, домашний каталог, оболочка); читают все;
+- /etc/shadow - хеши паролей; только root. Формат $6$ - SHA-512 crypt, $y$ - yescrypt (глава «Пароли: scrypt и Argon2»);
+- /etc/group - группы;
+- /etc/sudoers - кто что может через sudo. Править только через sudo visudo: он проверит синтаксис, и ошибка не оставит систему без sudo.
+
+Группа docker - фактически root: кто может запускать контейнеры, может смонтировать в контейнер всю файловую систему хоста.
+
+## Расписание
+
+## cron
+
+!diag table Пять полей cron
+Поле|Значения|Пример
+Мин|0-59|30
+Час|0-23|2
+День|1-31|*
+Мес|1-12|*
+Д.нед|0-7|1-5
+!end
+
+```
+crontab -e          изменить своё расписание
+crontab -l          посмотреть
+
+# мин час день мес день_недели  команда
+30 2 * * *   /opt/backup.sh /srv/data /backup 7
+*/5 * * * *  /opt/check_site.sh
+0 9 * * 1-5  echo "рабочее утро"
+```
+
+- */5 - каждые 5 минут; 1-5 - понедельник-пятница.
+- У cron почти пустой PATH и нет твоих переменных: пиши полные пути.
+- Вывод команды cron отправляет почтой, которой обычно нет. Перенаправляй в файл: ... >> /var/log/backup.log 2>&1.
+
+## Таймеры systemd
+
+Вместо cron: файл backup.timer рядом с backup.service. Плюсы: журнал в journalctl, Persistent=true - выполнить пропущенный запуск, если компьютер был выключен.
+
+```
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+```
+
+systemctl list-timers - все таймеры и время следующего запуска.
+
+## Сеть
+
+```
+ip a                    адреса интерфейсов
+ip r                    маршруты (default via - шлюз)
+ip link set eth0 up
+ss -tulpn               кто слушает порты (t tcp, u udp, l слушает, p процесс, n числа)
+ping -c 4 8.8.8.8       есть ли связь
+resolvectl status       какие DNS используются
+cat /etc/resolv.conf
+cat /etc/hosts          ручные имена
+hostnamectl set-hostname web1
+```
+
+Постоянные настройки: Ubuntu - netplan (/etc/netplan/*.yaml, затем sudo netplan apply), RHEL и рабочие столы - NetworkManager (nmcli), Debian - /etc/network/interfaces.
+
+Межсетевой экран - глава «Сети, Linux, журналы, инциденты» (nftables, ufw: sudo ufw allow 22/tcp; sudo ufw enable).
+
+## SSH
+
+```
+ssh alice@203.0.113.10          войти
+ssh -p 2222 alice@host          другой порт
+ssh-keygen -t ed25519           создать ключ (~/.ssh/id_ed25519 и .pub)
+ssh-copy-id alice@host          положить открытый ключ на сервер
+scp file alice@host:/tmp/       скопировать файл
+rsync -avz --progress dir/ alice@host:/srv/dir/   синхронизировать (только изменения)
+```
+
+~/.ssh/config - короткие имена:
+
+```
+Host web
+    HostName 203.0.113.10
+    User alice
+    Port 2222
+    IdentityFile ~/.ssh/id_ed25519
+```
+
+Теперь просто ssh web, scp file web:/tmp.
+
+Туннели:
+- ssh -L 5432:localhost:5432 web - локальный порт 5432 ведёт на базу на сервере (база не смотрит в интернет, а ты с ней работаешь);
+- ssh -J bastion web - войти через промежуточный сервер (jump host).
+
+Закрытый ключ - только у тебя, права 600, лучше с паролем (ssh-agent запомнит его на сессию). Защита сервера SSH - глава «Сети, Linux, журналы, инциденты».
+
+## Диски
+
+```
+lsblk -f                 диски, разделы, файловые системы
+df -h                    свободное место
+sudo fdisk -l            таблицы разделов
+sudo mkfs.ext4 /dev/sdb1 создать файловую систему (СТИРАЕТ всё на разделе!)
+sudo mount /dev/sdb1 /data
+```
+
+В /etc/fstab - по UUID, не по /dev/sdb1 (имена устройств могут поменяться после перезагрузки):
+
+```
+UUID=1234-abcd  /data  ext4  defaults,noatime  0  2
+```
+
+LVM - «резиновые» разделы: том можно увеличить на лету (lvextend -r -L +10G /dev/vg0/data).
+
+## Время
+
+```
+timedatectl                    часы, пояс, синхронизирован ли
+sudo timedatectl set-timezone Europe/Moscow
+```
+
+Время на серверах должно быть синхронизировано (NTP, chrony): без этого не сходятся журналы при разборе инцидентов, не работают сертификаты (как на Nokia с датой 2008 года, глава «Сертификаты X.509») и одноразовые коды.
+
+## Конспект главы
+
+- Процессы смотри через ps auxf / top / pgrep; завершай сначала мягким SIGTERM (kill PID) и только при зависании — SIGKILL (kill -9).
+- Службами управляет systemd (systemctl status/restart/enable, journalctl -u); свои службы запускай не от root и изолируй директивами Protect* и NoNewPrivileges.
+- Пользователей добавляй в группы строго через usermod -aG (с флагом -a), а /etc/sudoers правь только через sudo visudo.
+- Для расписания используй cron (с полными путями и перенаправлением логов) или таймеры systemd; для долгой работы по SSH — tmux и ключи Ed25519.
+- В /etc/fstab монтируй разделы по UUID и проверяй sudo mount -a; держи часы синхронизированными через NTP/chrony.
+
+## Упражнения и разборы
+
+1. Напиши службу systemd для простого python3 -m http.server 8000 от отдельного пользователя и проверь её через systemctl status и journalctl.
+Подсказка: создай системного пользователя (sudo useradd -r -s /usr/sbin/nologin webtest), положи unit-файл в /etc/systemd/system/webtest.service и выполни daemon-reload.
+Разбор и ответ: в [Service] укажи User=webtest, WorkingDirectory=/srv/webtest, ExecStart=/usr/bin/python3 -m http.server 8000 --bind 127.0.0.1, Restart=on-failure, NoNewPrivileges=yes, ProtectSystem=strict. Затем sudo systemctl daemon-reload && sudo systemctl enable --now webtest && systemctl status webtest && journalctl -u webtest -n 20.
+Типичная ошибка: написать относительный путь python3 вместо /usr/bin/python3 (systemd требует абсолютный путь в ExecStart) или забыть daemon-reload после правки файла.
+
+2. Поставь в cron скрипт резервной копии из главы «Linux: оболочка и скрипты» на 3:00 и направь вывод в журнал.
+Подсказка: открой crontab -e, используй 0 3 * * * и полные пути, а stdout и stderr отправь в файл через >> ... 2>&1.
+Разбор и ответ: строка в crontab: 0 3 * * * /opt/backup.sh /srv/data /backup 7 >> /var/log/backup.log 2>&1. Проверь права на исполнение (chmod +x /opt/backup.sh) и право записи в /var/log/backup.log.
+Типичная ошибка: перепутать поля минут и часов (написать 3 0 * * * — запустится в 00:03 вместо 03:00) или забыть 2>&1, потеряв сообщения об ошибках.
+
+3. Настрой ~/.ssh/config для своего сервера и войди по короткому имени.
+Подсказка: опиши блок Host с HostName, User, Port и IdentityFile, проверь права chmod 600 ~/.ssh/config.
+Разбор и ответ: запиши в ~/.ssh/config блок Host mybox (HostName IP, User alice, IdentityFile ~/.ssh/id_ed25519), затем подключись командой ssh mybox. Ключ ~/.ssh/id_ed25519 тоже должен иметь права 600, а каталог ~/.ssh — 700.
+Типичная ошибка: оставить права 664 на ~/.ssh/config или ключе — OpenSSH откажется их читать с ошибкой Bad owner or permissions.
+
+4. Найди, какой процесс слушает порт 22 (ss -tlpn).
+Подсказка: чтобы увидеть имя процесса и PID системной службы, запускай ss с sudo.
+Разбор и ответ: sudo ss -tlpn | grep ':22 '. В выводе будет LISTEN на 0.0.0.0:22 и/или [::]:22 и процесс users:(("sshd",pid=...,fd=...)) (в новых Debian может быть systemd socket activation).
+Типичная ошибка: запустить ss -tlpn без sudo и удивляться, что столбец с именем процесса пустой — обычный пользователь не видит чужие сокеты.

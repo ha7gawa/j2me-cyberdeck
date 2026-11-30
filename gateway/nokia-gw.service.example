@@ -1,0 +1,17 @@
+[Unit]
+Description=j2me-cyberdeck Noise IK encrypted gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/nokia_gw
+ExecStart=/usr/bin/python3 /home/pi/nokia_gw/noise_gw.py serve 22022
+Restart=always
+RestartSec=3
+StandardOutput=append:/home/pi/nokia_gw/gw.log
+StandardError=append:/home/pi/nokia_gw/gw.log
+
+[Install]
+WantedBy=multi-user.target

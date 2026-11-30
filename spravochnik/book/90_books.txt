@@ -1,0 +1,169 @@
+# Что читать дальше
+
+Здесь книги и стандарты, которые стоит скачать заранее, пока есть интернет. Отмечено, что лежит в открытом доступе бесплатно и легально. Адреса сайтов могли поменяться, ищи по названию и автору.
+
+Почти всё ниже на английском. Русские источники отмечены отдельно.
+
+## Как пользоваться списком
+
+- Скачивай PDF и HTML заранее на компьютер или карту памяти.
+- Свободные книги с открытой лицензией (CC0, CC BY) можно перевести в формат этого справочника. Скажи, какую нужно, и она появится в отдельном разделе.
+- Стандарты (RFC, FIPS) бесплатны всегда и это лучший источник истины для реализаций.
+
+## Книги на карте памяти
+
+Эти книги уже переведены в формат справочника: скопируй файлы .spb в папку Books на карте, и они появятся в «Книги на карте».
+- Crypto 101 (crypto101.spb), Laurens Van Houtven, CC BY-NC 4.0.
+- Computer Networks: A Systems Approach (net-sysapproach.spb), Larry Peterson и Bruce Davie, 6-е изд., CC BY 4.0. Фундаментальный учебник по компьютерным сетям: физика и радио/Wi-Fi, Ethernet, маршрутизация, IP, TCP/QUIC, перегрузки, сжатие, безопасность и HTTP/DNS.
+- OWASP Cheat Sheet Series (owasp-cheats.spb), OWASP Foundation, CC BY-SA 4.0. 40 практических памяток по безопасности: аутентификация, пароли, SQLi, XSS, CSRF, SSRF, TLS, REST, Docker, Kubernetes, SSH.
+- Ray Tracing in One Weekend (rtiow.spb), Ray Tracing: The Next Week (rtntw.spb) и The Rest of Your Life (rtroyl.spb), Peter Shirley и др., CC0 1.0. Вся трилогия трассировки лучей: от первого луча до BVH, шума Перлина, объёмов и Монте-Карло.
+- WebGL2: основы (webgl2.spb), GFXFundamentals, на русском, лицензия BSD 3-Clause (текст лицензии - в первой главе книги). 97 уроков: от первого треугольника до теней, текстур и пост-обработки.
+- Vulkan Tutorial (vulkan.spb), Alexander Overvoorde, текст CC BY-SA 4.0, код CC0. На английском: каждая строка первого треугольника на Vulkan.
+- OpenGL Programming (opengl-wikibooks.spb), авторы Викиучебника, CC BY-SA 4.0. На английском: современный OpenGL по шагам и старый 1.x.
+- Learn X in Y minutes (lxy-ru.spb), на русском, CC BY-SA 3.0. 52 короткие шпаргалки: Java, C, C++, Python, SQL, Bash, Lua, Go, Rust, Haskell, Vim, tmux, YAML и другие - всё главное в виде кода с комментариями. Удобно, когда нужно вспомнить синтаксис.
+- Pro Git (progit-ru.spb), Скотт Чакон и Бен Страуб, русский перевод, CC BY-NC-SA 3.0 (только некоммерческое использование). Вся книга про Git: основы, ветки, работа с сервером, внутреннее устройство. Рисунки заменены подписями.
+- The Book of Shaders (bookofshaders-ru.spb), Патрисио Гонсалес Виво и Джен Лоу, русский перевод сообщества (главы 00-13). Фрагментные шейдеры на GLSL: цвета, фигуры, матрицы, паттерны, шум и FBM - с полным кодом .frag-примеров внутри.
+- The Art of Command Line (art-of-cli-ru.spb), русский перевод, CC BY-SA 4.0. Практические приёмы командной строки Linux/Unix.
+- CTF Field Guide (ctf-field-guide.spb), Trail of Bits, CC BY-SA 4.0. Бинарный анализ, реверс, веб-уязвимости и криптоанализ.
+- CP-Algorithms (cp-algorithms.spb), CC BY-SA 4.0. Огромная база алгоритмов и структур данных с кодом.
+- OWASP WSTG (owasp-wstg.spb), OWASP Foundation, CC BY-SA 4.0. Полная методика тестирования безопасности веб-приложений.
+- Comprehensive Rust (comprehensive-rust.spb), Google, CC BY 4.0 / Apache-2.0. Курс Rust для разработчиков C++/Java.
+- Bare Metal Programming Guide: STM32 (bare-metal-stm32.spb), Sergey Lyubka, MIT. Программирование STM32 на голом C без HAL: регистры, SysTick, UART, таймеры, прошивка и сеть.
+- The Embedded Rust Book (embedded-book.spb), Rust Embedded WG, MIT / Apache-2.0. Архитектура Cortex-M, регистры, DMA, прерывания и HAL.
+- Game Programming Patterns (game-patterns.spb), Robert Nystrom. Архитектура игр: игровой цикл, компоненты, пулы, кэш-локальность, паттерны с кодом C++.
+- Beej's Guide to Network Programming (beej-net.spb), Brian Hall. Классический учебник по сокетам TCP/UDP на C.
+- Beej's Guide to C Programming (beej-c.spb), Brian Hall. Полный современный учебник по языку C с сотнями примеров кода.
+
+LearnOpenGL (Joey de Vries) - лучший учебник по OpenGL, но его текст не под открытой лицензией (только примеры кода), поэтому на карту он не переведён. Читать на learnopengl.com или купить книгу.
+
+## Криптография: бесплатно
+
+- Crypto 101, Laurens Van Houtven (lvh). Короткое введение на практических примерах: потоковые и блочные шифры, режимы, MAC, атаки. Хорошо для первого прохода. Сайт crypto101.io.
+- The Joy of Cryptography, Mike Rosulek. Учебник для студентов с доказательствами, но очень понятный. Сайт joyofcryptography.com.
+- A Graduate Course in Applied Cryptography, Dan Boneh, Victor Shoup. Большой серьёзный учебник, всё строго. Сайт toc.cryptobook.us.
+- Handbook of Applied Cryptography, Menezes, van Oorschot, Vanstone. Классика 1996 года, главы бесплатно у авторов. Устарел в части алгоритмов, но математика и описания вечные.
+
+## Криптография: платно, но стоит того
+
+- Serious Cryptography, Jean-Philippe Aumasson. Лучшая книга для разработчика: как устроены алгоритмы и где ошибаются. Есть второе издание 2024 года.
+- Cryptography Engineering, Ferguson, Schneier, Kohno. Как проектировать системы с криптографией.
+- Real-World Cryptography, David Wong. Современные протоколы: TLS, Signal, криптовалюты.
+
+## Стандарты для реализаций
+
+- RFC 8439: ChaCha20 и Poly1305, с тест-векторами.
+- FIPS 197: AES.
+- NIST SP 800-38A (режимы), 800-38D (GCM).
+- RFC 7801: Кузнечик. RFC 8891: Магма. Это английские переводы ГОСТ Р 34.12-2015.
+- ГОСТ Р 34.12-2015 и ГОСТ Р 34.13-2015: шифры и режимы, на русском.
+- RFC 9058: режим MGM.
+- RFC 8446: TLS 1.3.
+- RFC 9106: Argon2.
+- FIPS 180-4: SHA-2. FIPS 202: SHA-3.
+- ГОСТ Р 34.11-2012: хеш-функция Стрибог.
+
+## Безопасность в целом
+
+- Security Engineering, Ross Anderson, третье издание. Огромная книга о том, как ломаются реальные системы: банки, связь, люди. Автор выложил главы бесплатно на сайте Кембриджского университета.
+- OWASP Cheat Sheet Series: бесплатные короткие памятки по защите веб-приложений. Сайт cheatsheetseries.owasp.org.
+- OWASP Top 10: список самых частых веб-уязвимостей.
+- The Web Application Hacker's Handbook, Stuttard, Pinto. Платная, немного устарела, но методика поиска уязвимостей та же.
+
+## Системы и низкий уровень: бесплатно
+
+- Operating Systems: Three Easy Pieces (OSTEP), Remzi и Andrea Arpaci-Dusseau. Лучший бесплатный учебник по ОС: процессы, память, файловые системы.
+- Beej's Guide to Network Programming. Сокеты на C, просто и с юмором.
+- Programming from the Ground Up, Jonathan Bartlett. Ассемблер x86 с нуля.
+- Computer Systems: A Programmer's Perspective, Bryant, O'Hallaron. Платная, но это главная книга о том, как код превращается в работу процессора и памяти.
+
+## Алгоритмы: бесплатно
+
+- Algorithms, Jeff Erickson. Сильный учебник, бесплатно на сайте автора.
+- Open Data Structures, Pat Morin. Структуры данных с кодом, открытая лицензия.
+
+## Математика и математический анализ
+
+- В. А. Зорич, «Математический анализ» (2 тома, на русском). Глубокий и современный университетский курс: от строгого фундамента до анализа на многообразиях.
+- Г. М. Фихтенгольц, «Основы математического анализа» (2 тома, на русском). Классика с огромным числом разобранных примеров — особенно хороша для самостоятельного чтения.
+- С. П. Томпсон, «Исчисление для всех» (Calculus Made Easy, общественное достояние / бесплатно). Лёгкое и остроумное введение в производные и интегралы без занудства.
+- Gilbert Strang, «Introduction to Linear Algebra» + бесплатные лекции MIT OpenCourseWare (18.06). Лучшее интуитивное объяснение матриц, подпространств и собственных векторов.
+- Grant Sanderson (3Blue1Brown), серии «Essence of Linear Algebra» и «Essence of Calculus» (бесплатно на YouTube). Идеальная геометрическая визуализация перед чтением учебников.
+- Mathematics for Machine Learning, Marc Deisenroth, Aldo Faisal, Cheng Soon Ong (бесплатный PDF на mml-book.github.io). Линейная алгебра, матанализ и вероятность ровно в том объёме, который нужен для ИИ.
+- Think Bayes, Allen Downey (бесплатно на greenteapress.com). Теория вероятностей и Байес через код и практические задачи.
+
+## Нейросети и глубокое обучение
+
+- Deep Learning, Ian Goodfellow, Yoshua Bengio, Aaron Courville (бесплатно онлайн на deeplearningbook.org). Фундаментальный учебник по нейросетям, оптимизации и регуляризации.
+- Neural Networks and Deep Learning, Michael Nielsen (бесплатно на neuralnetworksanddeeplearning.com). Очень понятное пошаговое объяснение backprop и градиентного спуска с нуля.
+- Understanding Deep Learning, Simon J. D. Prince (бесплатный PDF на udlbook.github.io). Современный учебник с понятными схемами: ResNet, трансформеры, диффузия и LLM.
+- Build a Large Language Model (From Scratch), Sebastian Raschka. Пошаговая сборка собственного трансформера и токенизатора с нуля в коде.
+- Andrej Karpathy, курс «Neural Networks: Zero to Hero» и проекты micrograd / nanoGPT (бесплатно на GitHub и YouTube). За 100 строк Python — свой autograd, за 300 — рабочий GPT.
+- С. Николенко, А. Кадурин, Е. Архангельская, «Глубокое обучение» (на русском). Понятное русскоязычное введение в CNN, RNN и современные архитектуры.
+- Статья «Attention Is All You Need» (Vaswani et al., 2017, бесплатно на arXiv:1706.03762) — первоисточник архитектуры Трансформер, читается за вечер.
+
+## Графика: бесплатно
+
+- Computer Graphics from Scratch, Gabriel Gambetta. Растеризация и трассировка лучей с нуля без библиотек. Идеально для этого телефона: всё рисуется по пикселям.
+- Tiny renderer, Дмитрий Соколов. Как написать свой OpenGL за несколько сотен строк. Автор русскоязычный, есть версия курса на русском на Хабре. Исходники на GitHub (ssloy/tinyrenderer).
+- Ray Tracing in One Weekend и продолжения, Peter Shirley. Трассировка лучей шаг за шагом. Лицензия CC0, поэтому её можно перевести в справочник целиком.
+- Learn OpenGL, Joey de Vries. Современный OpenGL, шейдеры, освещение. Сайт learnopengl.com.
+- Physically Based Rendering (PBR Book). Фундаментальная книга о реалистичном рендеринге, бесплатно на pbr-book.org.
+- The Book of Shaders. Введение во фрагментные шейдеры, интерактивно.
+
+## На русском
+
+- ГОСТы по криптографии: бесплатно на сайте Технического комитета 26 и в открытых библиотеках стандартов.
+- Курс Дмитрия Соколова по компьютерной графике на Хабре.
+- Переводы Шнайера «Прикладная криптография» и Таненбаума «Компьютерные сети» и «Современные операционные системы». Платные, но есть в библиотеках.
+
+## Открытые книги с исходниками (кандидаты в .spb)
+
+Эти 15 учебников распространяются под открытыми лицензиями вместе с текстовыми исходниками (Markdown, LaTeX, DocBook, SubML), поэтому их можно легально собрать в .spb для карты памяти:
+- CP-Algorithms (github.com/cp-algorithms/cp-algorithms, CC BY-SA 4.0; русский оригинал e-maxx.ru/algo — Public Domain). Markdown + LaTeX: эталонная база алгоритмов и структур данных с кодом.
+- Reverse Engineering for Beginners — Денис Юричев (beginners.re, CC BY-SA 4.0, есть RU и EN версии автора). LaTeX: 1000+ страниц разбора ассемблера x86/x64/ARM/MIPS и трансляции конструкций C компиляторами.
+- Comprehensive Rust — Google Android Team (github.com/google/comprehensive-rust, CC BY 4.0 + Apache-2.0, mdBook Markdown). Сжатый курс Rust для разработчиков C++/Java, включая bare-metal и многопоточность.
+- The Embedded Rust Book (github.com/rust-embedded/book, CC BY-SA 4.0 + MIT/Apache-2.0, mdBook Markdown). Практическое руководство по прошивкам для микроконтроллеров без ОС.
+- The Architecture of Open Source Applications, Vol. 1-2 (github.com/aosabook/aosabook, CC BY 3.0). Создатели LLVM, Nginx, Git, FreeRTOS, GDB и HDFS разбирают архитектуру своих систем.
+- LLVM Tutorial: Kaleidoscope (github.com/llvm/llvm-project, Apache-2.0 with LLVM Exception). Пошаговая сборка лексера, парсера, AST, генератора LLVM IR и JIT-компилятора.
+- OWASP Web Security Testing Guide / WSTG (github.com/OWASP/wstg, CC BY-SA 4.0, Markdown). Подробная методология тестирования безопасности веб-приложений, дополняет owasp-cheats.spb.
+- CTF Field Guide — Trail of Bits (github.com/trailofbits/ctf, CC BY-SA 4.0, Markdown). Практический учебник по анализу бинарных уязвимостей, вебу и криптоанализу.
+- The Debian Administrator's Handbook — R. Hertzog, R. Mas (debian-handbook.info, GPL-2+ / CC BY-SA 3.0, DocBook XML, есть полный RU перевод). Администрирование Linux: пакеты, сети, сервисы, безопасность.
+- The Linux Kernel Module Programming Guide / LKMPG 5.0+ (github.com/sysprog21/lkmpg, OSL 3.0, LaTeX + C, есть RU перевод). Разработка модулей ядра Linux 5.0+.
+- Linear Algebra, 4th ed. — Jim Hefferon (gitlab.com/jim.hefferon/linear-algebra, CC BY-SA 2.5 / GNU FDL, LaTeX). Строгий курс линейной алгебры с полными решениями всех задач.
+- Discrete Mathematics: An Open Introduction — Oscar Levin (github.com/oscarlevin/discrete-book, CC BY-SA 4.0). Логика, комбинаторика, графы и доказательства.
+- The Open Logic Text (github.com/OpenLogicProject/OpenLogic, CC BY 4.0, LaTeX). Теория множеств, математическая логика и теория вычислимости.
+- Programming Language Foundations in Agda / PLFA (github.com/plfa/plfa.github.io, CC BY 4.0). Формальная теория языков программирования и систем типов.
+- Lessons In Electric Circuits — Tony R. Kuphaldt (ibiblio.org/kuphaldt/electricCircuits, CC BY / DSL, SubML). Многотомный учебник по цепям DC/AC, полупроводникам и цифровой электронике.
+
+Дополнительно для личного офлайн-чтения (некоммерческая лицензия CC BY-NC-SA или отдельные права на текст): Linux Insides (0xAX/linux-insides — загрузка ядра Linux, RCU, cgroups), PySDR (777arc/PySDR — ЦОС и SDR на Python), Crafting Interpreters (munificent/craftinginterpreters — интерпретаторы jlox/clox, код под MIT) и The Art of Command Line (jlevy/the-art-of-command-line, CC BY-SA 4.0). Проще всего в .spb конвертируются Markdown-книги (cp-algorithms, comprehensive-rust, OWASP/wstg, trailofbits/ctf).
+
+## Как устроить офлайн-библиотеку
+
+- Скачай PDF и сайты целиком на карту памяти телефона или на компьютер.
+- Для сайтов подходят wget с ключом --mirror и программа HTTrack.
+- Документацию по языкам удобно держать в Zeal (Windows, Linux) или Dash (macOS).
+- Википедию целиком можно скачать через Kiwix. Русская Википедия без картинок занимает несколько гигабайт.
+
+
+## Маршрут чтения
+
+!diag tree С чего начать по направлениям
+Выбор направления
+.Системы и сети
+..OSTEP (ОС) + CS:APP
+..Peterson/Davie (сети)
+.Криптография и ИБ
+..Crypto 101 + RFC 8439/8446
+..OWASP Cheat Sheets
+.Графика и математика
+..Tiny Renderer + RTIOW
+..Strang (ЛА) + 3Blue1Brown
+.ИИ и нейросети
+..Nielsen -> Karpathy -> Prince
+!end
+
+## Конспект главы
+
+- 12 открытых книг (Crypto 101, Computer Networks, OWASP, трилогия Ray Tracing, WebGL2, Vulkan, OpenGL, Learn X in Y minutes, Pro Git, The Book of Shaders) уже готовы в формате .spb для карты памяти, и ещё 15 открытых учебников с исходниками (Markdown/LaTeX/SubML) собраны как кандидаты на конвертацию.
+- Для точных реализаций алгоритмов первоисточник — бесплатные стандарты RFC, FIPS и ГОСТ.
+- Для офлайн-чтения на ПК удобны Zeal/Dash (документация), Kiwix (Википедия) и локальные зеркала сайтов через wget --mirror.

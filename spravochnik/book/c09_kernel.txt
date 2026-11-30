@@ -1,0 +1,336 @@
+# Ядро Linux: модули и драйверы
+
+Драйвер в Linux - код на C, который работает внутри ядра и превращает устройство в файл /dev/..., запись в /sys или сетевой интерфейс. Чаще всего драйвер собирают как модуль (.ko) и загружают в работающее ядро. Глава - о модулях и символьных устройствах на примерах, собранных под ядро Pi. Память, замки, прерывания, DMA, дерево устройств и подпись модулей - в главе «Ядро Linux: память, замки, прерывания».
+
+> Что проверено. Модули этой главы (hello и cbook) собраны на Pi под его ядро 6.18.50+rpt-rpi-v8 с установленными заголовками, в том числе с make W=1 - без единого предупреждения. Загружены они не были: на Pi нет прав root. Поэтому вывод dmesg и работа /dev/cbook ниже - ожидаемые, не снятые.
+
+## Чем код ядра отличается
+
+- Нет libc: вместо printf - printk (pr_info, pr_err), вместо malloc - kmalloc, вместо string.h - свой linux/string.h.
+- Стек 16 КБ на arm64. Никаких больших массивов в локальных переменных.
+- Нет плавающей точки (без особых обёрток).
+- Ошибка - отрицательный код: return -ENOMEM, -EINVAL, -EFAULT. Указатель с ошибкой - ERR_PTR(-E...), проверка IS_ERR, извлечение PTR_ERR.
+- Указатели из пользовательского пространства помечены __user, и разыменовывать их нельзя: только copy_from_user и copy_to_user.
+- Ошибка в коде ядра роняет всю систему (oops или panic). Пробовать - в виртуальной машине (QEMU) или на запасной плате.
+- Внутреннего стабильного API нет: функции меняются между версиями. Ниже отмечено, что поменялось недавно.
+
+## Минимальный модуль
+
+```
+// SPDX-License-Identifier: GPL-2.0
+#include <linux/init.h>
+#include <linux/module.h>
+
+static char *who = "world";
+module_param(who, charp, 0444);
+MODULE_PARM_DESC(who, "whom to greet");
+
+static int __init hello_init(void)
+{
+    pr_info("hello: hello, %s\n", who);
+    return 0;          /* не 0 - модуль не загрузится */
+}
+
+static void __exit hello_exit(void)
+{
+    pr_info("hello: bye\n");
+}
+
+module_init(hello_init);
+module_exit(hello_exit);
+MODULE_LICENSE("GPL");
+MODULE_DESCRIPTION("Minimal module");
+```
+
+Makefile для kbuild (отступы - табуляция):
+
+```
+obj-m := hello.o cbook.o cbled.o
+
+KDIR ?= /lib/modules/$(shell uname -r)/build
+
+all:
+<TAB>$(MAKE) -C $(KDIR) M=$(CURDIR) modules
+clean:
+<TAB>$(MAKE) -C $(KDIR) M=$(CURDIR) clean
+```
+
+Сборка нужна под точно то ядро, где модуль будет работать. Заголовки: на Raspberry Pi OS и Debian для Pi - пакет linux-headers-rpi-v8 (Pi 4) или linux-headers-rpi-2712 (Pi 5); на обычном Debian - linux-headers-$(uname -r).
+
+```
+$ make
+  CC [M]  hello.o
+  CC [M]  cbook.o
+  CC [M]  cbled.o
+  MODPOST Module.symvers
+  LD [M]  hello.ko
+  LD [M]  cbook.ko
+  LD [M]  cbled.ko
+$ /sbin/modinfo ./cbook.ko
+description:    cbook demo char device
+license:        GPL
+vermagic:       6.18.50+rpt-rpi-v8 SMP preempt
+                mod_unload modversions aarch64
+parm:           bufsize:buffer size, bytes (uint)
+```
+
+vermagic - для какого ядра собран. Другое ядро откажется его грузить («Invalid module format»).
+
+MODULE_LICENSE обязателен: без совместимой с GPL лицензии модулю недоступна часть функций ядра (EXPORT_SYMBOL_GPL), а ядро помечается «tainted».
+
+## Загрузка и выгрузка без беды
+
+```
+sudo dmesg -w                    # в другом окне: журнал
+sudo insmod ./hello.ko who=Pi    # загрузить файл
+lsmod | grep hello
+cat /sys/module/hello/parameters/who
+sudo rmmod hello                 # выгрузить
+modinfo ./hello.ko
+cat /proc/sys/kernel/tainted     # 0 - ядро «чистое»
+```
+
+Ожидаемо в dmesg (не проверено):
+
+```
+hello: loading out-of-tree module taints kernel.
+hello: hello, Pi
+hello: bye
+```
+
+- insmod грузит конкретный файл; modprobe - установленный модуль по имени из /lib/modules, вместе с зависимостями.
+- Перед первой загрузкой своего модуля: сохранить работу, sync, иметь доступ к плате без сети (экран, UART) - зависший модуль может унести SSH.
+- Если init вернул ошибку, модуль не загружен, но всё, что init успел создать, должен был удалить сам init (goto-откат ниже). Иначе - утечка до перезагрузки.
+- rmmod модуля, который кто-то использует (открыт /dev), не пройдёт: «Module is in use». Это защита, за неё отвечает .owner = THIS_MODULE.
+- Если выгрузка оставила висящий таймер или поток, следующий его вызов - oops в уже выгруженном коде. Всё запущенное в init должно быть остановлено в exit.
+
+## Символьное устройство
+
+!diag flow Регистрация символьного устройства
+kzalloc -> alloc_chrdev_region (major/minor)
+cdev_init + cdev_add (привязать file_operations)
+class_create -> device_create (/dev/cbook)
+Откат при ошибке: метки goto в обратном порядке
+!end
+
+Символьное устройство - то, что читается и пишется как поток байт: /dev/ttyS0, /dev/gpiochip0, /dev/i2c-1. У него есть номер: старший (major) - какой драйвер, младший (minor) - какой экземпляр. ls -l /dev показывает их через запятую.
+
+Шаги драйвера:
+- alloc_chrdev_region - получить свободный номер;
+- cdev_init и cdev_add - связать номер с таблицей file_operations;
+- class_create и device_create - объявить устройство; udev увидит его и создаст /dev/cbook сам.
+
+## Таблица file_operations
+
+!diag flow Вызов read(/dev/cbook) из программы
+User: read(fd, ubuf, n) -> syscall в ядро
+VFS -> cb_fops.read -> cb_read()
+mutex_lock_interruptible + проверка *pos и n
+copy_to_user(ubuf, buf + *pos, n) -> *pos += n
+!end
+
+```
+static const struct file_operations cb_fops = {
+    .owner          = THIS_MODULE,
+    .read           = cb_read,
+    .write          = cb_write,
+    .llseek         = default_llseek,
+    .unlocked_ioctl = cb_ioctl,
+    .compat_ioctl   = compat_ptr_ioctl,
+};
+```
+
+Когда программа вызывает read(fd, ...) на /dev/cbook, ядро находит эту таблицу и вызывает cb_read. compat_ptr_ioctl обслуживает 32-битные программы на 64-битном ядре.
+
+## Чтение: copy_to_user
+
+```
+static ssize_t cb_read(struct file *f, char __user *ubuf,
+                       size_t n, loff_t *pos)
+{
+    ssize_t ret;
+
+    if (mutex_lock_interruptible(&buf_lock))
+        return -ERESTARTSYS;
+    if (*pos >= len) {
+        ret = 0;                         /* EOF */
+        goto out;
+    }
+    n = min_t(size_t, n, len - *pos);
+    if (copy_to_user(ubuf, buf + *pos, n)) {
+        ret = -EFAULT;
+        goto out;
+    }
+    *pos += n;
+    ret = n;
+out:
+    mutex_unlock(&buf_lock);
+    return ret;
+}
+```
+
+- copy_to_user возвращает число НЕ скопированных байт: не ноль - пользователь дал плохой адрес, ответ -EFAULT.
+- Длину ограничиваем размером данных, позицию двигаем - тогда cat /dev/cbook прочитает содержимое и остановится.
+- mutex_lock_interruptible позволяет прервать ожидание сигналом (Ctrl+C).
+
+write зеркален: проверка *pos >= bufsize -> -ENOSPC, n = min(n, bufsize - *pos), copy_from_user.
+
+> Каждая длина и смещение от пользователя проверяется. Забытая проверка в драйвере - это запись по произвольному адресу ядра, то есть root для любого, кто может открыть устройство.
+
+## Команды ioctl
+
+Команды, которые не укладываются в read и write. Номер строится макросами - в нём закодированы направление и размер аргумента. Заголовок общий для драйвера и программ:
+
+```
+#include <linux/ioctl.h>
+#include <linux/types.h>
+
+#define CBOOK_MAGIC    'k'
+#define CBOOK_CLEAR    _IO(CBOOK_MAGIC, 0)
+#define CBOOK_GET_LEN  _IOR(CBOOK_MAGIC, 1, __u32)
+```
+
+```
+static long cb_ioctl(struct file *f, unsigned int cmd,
+                     unsigned long arg)
+{
+    u32 v;
+
+    switch (cmd) {
+    case CBOOK_CLEAR:
+        mutex_lock(&buf_lock);
+        memset(buf, 0, bufsize);
+        len = 0;
+        mutex_unlock(&buf_lock);
+        return 0;
+    case CBOOK_GET_LEN:
+        mutex_lock(&buf_lock);
+        v = len;
+        mutex_unlock(&buf_lock);
+        return put_user(v, (u32 __user *)arg);
+    default:
+        return -ENOTTY;      /* неизвестная команда */
+    }
+}
+```
+
+На неизвестную команду принято -ENOTTY. Программа:
+
+```
+int fd = open("/dev/cbook", O_RDWR);
+write(fd, "hello", 5);
+lseek(fd, 0, SEEK_SET);
+read(fd, buf, sizeof buf - 1);
+__u32 n;
+ioctl(fd, CBOOK_GET_LEN, &n);
+```
+
+Собрана на Pi, но без загруженного модуля ответ один: «/dev/cbook: No such file or directory». Ожидаемо после insmod: read "hello", len=5.
+
+## Инициализация с откатом и exit
+
+```
+static int __init cb_init(void)
+{
+    struct device *d;
+    int ret;
+
+    buf = kzalloc(bufsize, GFP_KERNEL);
+    if (!buf)
+        return -ENOMEM;
+    ret = alloc_chrdev_region(&devno, 0, 1, "cbook");
+    if (ret)
+        goto err_buf;
+    cdev_init(&cb_cdev, &cb_fops);
+    ret = cdev_add(&cb_cdev, devno, 1);
+    if (ret)
+        goto err_region;
+    cb_class = class_create("cbook");
+    if (IS_ERR(cb_class)) {
+        ret = PTR_ERR(cb_class);
+        goto err_cdev;
+    }
+    d = device_create(cb_class, NULL, devno, NULL, "cbook");
+    if (IS_ERR(d)) {
+        ret = PTR_ERR(d);
+        goto err_class;
+    }
+    ...
+    return 0;
+err_class:
+    class_destroy(cb_class);
+err_cdev:
+    cdev_del(&cb_cdev);
+err_region:
+    unregister_chrdev_region(devno, 1);
+err_buf:
+    kfree(buf);
+    return ret;
+}
+```
+
+exit делает то же в обратном порядке. Права на /dev/cbook в примере даёт функция devnode класса (0666) - только для учебы; в настоящей системе - правило udev с группой.
+
+## Изменения API ядра Linux 6.x
+
+Примеры из книг и статей часто не собираются на свежем ядре. Проверено по заголовкам 6.18 на Pi:
+- class_create(name) - один аргумент с 6.4; раньше class_create(THIS_MODULE, name);
+- для /proc - struct proc_ops с 5.6; раньше там была file_operations;
+- no_llseek удалён (6.12): ставьте noop_llseek или default_llseek;
+- del_timer_sync больше нет - timer_delete_sync; from_timer переименован в timer_container_of;
+- у platform_driver.remove тип void (с 6.11), remove_new удалён;
+- strlcpy удалён (6.8) - strscpy;
+- MODULE_IMPORT_NS принимает строку: MODULE_IMPORT_NS("NS").
+
+Когда пример не собирается, ищите функцию на elixir.bootlin.com для своей версии ядра.
+
+## /proc и /sys
+
+- /proc - исторически про процессы; драйверам новые файлы туда добавлять не рекомендуется, но для отладки удобно.
+- /sys (sysfs) - модель устройств: каталог на устройство, файл на атрибут, одно значение в файле.
+- debugfs (/sys/kernel/debug) - для отладочных данных без обязательств перед пользователями.
+
+Файл /proc/cbook через seq_file - вся печать в одной функции:
+
+```
+static int cb_show(struct seq_file *m, void *v)
+{
+    seq_printf(m, "len=%zu bufsize=%u ticks=%llu\n",
+               len, bufsize, t);   /* t - копия ticks */
+    return 0;
+}
+proc_create_single("cbook", 0444, NULL, cb_show);
+...
+remove_proc_entry("cbook", NULL);    /* в exit */
+```
+
+Параметр модуля сам появляется в sysfs: /sys/module/cbook/parameters/bufsize. Свой атрибут устройства - DEVICE_ATTR_RW(name) с функциями name_show и name_store.
+
+## Конспект главы
+
+- В коде ядра нет libc и плавающей точки, стек всего 16 КБ, ошибки возвращаются отрицательным кодом (-ENOMEM, -EFAULT) или ERR_PTR, а ошибки роняют всю систему (oops/panic).
+- Модуль (.ko) собирается через kbuild строго под заголовки целевого ядра (vermagic) и должен объявлять MODULE_LICENSE("GPL") и корректно откатывать ресурсы при ошибке init.
+- Символьное устройство регистрируется цепочкой alloc_chrdev_region -> cdev_add -> class_create -> device_create и обрабатывает вызовы через struct file_operations.
+- Любой доступ к буферам пользователя (__user) идёт строго через copy_from_user / copy_to_user / put_user с проверкой всех длин и смещений.
+
+## Упражнения и разборы
+
+1. Почему в cb_read нельзя написать memcpy(ubuf, buf + *pos, n); вместо copy_to_user?
+Подсказка: подумай, что случится, если пользователь передаст невалидный адрес или адрес самой памяти ядра, и как работает защита SMAP/PAN.
+Разбор и ответ: прямой доступ ядра к пользовательской памяти запрещён аппаратно (PAN на ARM64, SMAP на x86-64) и может вызвать необработанный page fault (oops/panic), если страница выгружена или адрес неверен. copy_to_user безопасно проверяет диапазон (access_ok), временно разрешает доступ и при ошибке страницы возвращает число нескопированных байт, позволяя вернуть -EFAULT.
+Типичная ошибка: проверять результат copy_to_user на < 0 вместо != 0 — функция возвращает беззнаковое число НЕ скопированных байт.
+
+2. Что произойдёт, если в cb_read забыть строчку *pos += n; и выполнить cat /dev/cbook?
+Подсказка: как утилита cat узнаёт, что пора остановиться?
+Разбор и ответ: cat вызывает read() в цикле, пока не получит 0 (EOF). Если *pos не увеличивается, условие *pos >= len никогда не станет истинным, и драйвер будет бесконечно отдавать одни и те же байты с начала буфера.
+Типичная ошибка: считать, что VFS сам обновляет *pos после вызова .read — двигать *pos обязан сам драйвер.
+
+3. В cb_init вызов device_create вернул ошибку. Что нужно сделать перед return PTR_ERR(d), и что будет, если просто сделать return?
+Подсказка: вспомни, какие ресурсы уже были выделены до шага device_create, и вызывается ли module_exit при неудачном module_init.
+Разбор и ответ: при ошибке init функция module_exit НЕ вызывается. Поэтому нужно через goto откатить всё уже созданное в обратном порядке: class_destroy -> cdev_del -> unregister_chrdev_region -> kfree(buf). Иначе останутся висящие структуры ядра, а попытка открыть устройство приведёт к oops.
+Типичная ошибка: проверять указатель от class_create или device_create на == NULL вместо IS_ERR() — эти функции возвращают закодированный код ошибки ERR_PTR(-E...).
+
+4. Старый учебный модуль не собирается на ядре 6.18 с ошибкой «too many arguments to function class_create». Как исправить?
+Подсказка: посмотри, какой первый аргумент убрали из class_create начиная с ядра 6.4.
+Разбор и ответ: заменить class_create(THIS_MODULE, "cbook") на class_create("cbook"). Внутренний API ядра не гарантирует обратной совместимости, поэтому актуальные прототипы всегда сверяют по заголовкам текущего ядра или на elixir.bootlin.com.
+Типичная ошибка: пытаться собирать модуль под заголовки другой версии ядра — даже если он соберётся, insmod отклонит его по несовпадению vermagic.

@@ -1,0 +1,241 @@
+# MIDP: программы для телефона
+
+Программа с main() умеет только печатать. Настоящая программа для телефона - мидлет (MIDlet): у неё экраны, клавиши, меню, картинки и звук. Глава объясняет, как она устроена, по шагам. Все примеры набираются и запускаются в JME Javac.
+
+## Профили и конфигурации
+
+Java ME на телефоне - это две части:
+- CLDC 1.1 (конфигурация) - урезанная Java: java.lang, java.util (Vector, Hashtable, Random, Timer), java.io (потоки байтов). Нет файлов, рефлексии, обобщений.
+- MIDP 2.0 (профиль) - всё для телефона: экраны (javax.microedition.lcdui), игры (lcdui.game), хранилище (rms), сеть (io), звук (media).
+
+Плюс дополнительные пакеты (JSR), если телефон их поддерживает: файлы (JSR-75), Bluetooth (JSR-82), SMS (JSR-120), 3D (JSR-184, глава «3D на телефоне: M3G»).
+
+## Жизнь мидлета
+
+!diag chart Цикл жизни MIDlet
+(Конструктор)
+[startApp()]
+<Фон/звонок?> | Идёт
+[pauseApp()]
+<Вернулись?> | Стоп
+^loop
+(Destroyed)
+!end
+
+```
+import javax.microedition.midlet.*;
+import javax.microedition.lcdui.*;
+
+public class Hello extends MIDlet {
+    protected void startApp() {
+        Form f = new Form("Привет");
+        f.append("Первый мидлет");
+        Display.getDisplay(this).setCurrent(f);
+    }
+    protected void pauseApp() { }
+    protected void destroyApp(boolean u) { }
+}
+```
+
+Телефон сам вызывает три метода:
+- startApp() - при запуске и после паузы (поэтому вызывается не один раз! создавать объекты лучше один раз: if (form == null));
+- pauseApp() - входящий звонок, сворачивание: отпустить ресурсы, остановить звук;
+- destroyApp() - выход: остановить потоки, сохранить данные.
+
+Выйти самому: notifyDestroyed(). Обычно перед этим вызывают свой destroyApp(true).
+
+Display.getDisplay(this).setCurrent(экран) - показать экран. Экран в каждый момент один.
+
+## Готовые экраны
+
+Высокоуровневые экраны рисует телефон сам, в своём стиле - меньше кода, но и меньше свободы:
+
+```
+Form f = new Form("Анкета");
+TextField name = new TextField("Имя", "", 20, TextField.ANY);
+ChoiceGroup age = new ChoiceGroup("Возраст", Choice.EXCLUSIVE,
+        new String[] {"до 18", "18-40", "старше"}, null);
+f.append(name);
+f.append(age);
+f.append(new StringItem("Итог: ", "заполните"));
+```
+
+- Form - страница с элементами: StringItem (текст), TextField (ввод), ChoiceGroup (выбор), Gauge (полоска), DateField, ImageItem, Spacer.
+- List - список (меню): IMPLICIT - выбор сразу, EXCLUSIVE - один из, MULTIPLE - несколько.
+- TextBox - экран ввода длинного текста.
+- Alert - сообщение на несколько секунд или до нажатия.
+
+## Команды и события
+
+Кнопки под экраном - команды (Command). Телефон сам решает, на какую софт-клавишу их поставить и не убрать ли в меню.
+
+```
+public class App extends MIDlet implements CommandListener {
+    Command ok = new Command("OK", Command.OK, 1);
+    Command exit = new Command("Выход", Command.EXIT, 1);
+    TextField name = new TextField("Имя", "", 20, TextField.ANY);
+    Form f;
+
+    protected void startApp() {
+        if (f == null) {
+            f = new Form("Анкета");
+            f.append(name);
+            f.addCommand(ok);
+            f.addCommand(exit);
+            f.setCommandListener(this);
+        }
+        Display.getDisplay(this).setCurrent(f);
+    }
+
+    public void commandAction(Command c, Displayable d) {
+        if (c == exit) {
+            notifyDestroyed();
+        } else if (c == ok) {
+            Alert a = new Alert("Привет", "Здравствуй, "
+                    + name.getString(), null, AlertType.INFO);
+            Display.getDisplay(this).setCurrent(a, f);
+        }
+    }
+
+    protected void pauseApp() { }
+    protected void destroyApp(boolean u) { }
+}
+```
+
+- Типы команд (OK, BACK, EXIT, SCREEN, ITEM) - подсказка телефону, куда поставить кнопку. Число - приоритет.
+- commandAction вызывает телефон в своём потоке интерфейса. Долгую работу (расчёт, сеть) там делать нельзя - экран замрёт. Запускай поток: new Thread(...).start().
+- setCurrent(alert, f) - показать сообщение, а после него вернуться на f.
+
+## Canvas: рисуем сами
+
+Для игр и графики - Canvas: пустой холст, клавиши - напрямую.
+
+```
+class MyCanvas extends Canvas {
+    int x = 20, y = 20;
+
+    protected void paint(Graphics g) {
+        g.setColor(0x000000);
+        g.fillRect(0, 0, getWidth(), getHeight());
+        g.setColor(0x00FF00);
+        g.fillRect(x, y, 10, 10);
+        g.setColor(0xFFFFFF);
+        g.drawString("x=" + x, 0, 0, Graphics.TOP | Graphics.LEFT);
+    }
+
+    protected void keyPressed(int key) {
+        int a = getGameAction(key);
+        if (a == LEFT) x -= 5;
+        if (a == RIGHT) x += 5;
+        if (a == UP) y -= 5;
+        if (a == DOWN) y += 5;
+        repaint();
+    }
+}
+```
+
+- paint вызывает телефон, когда нужно перерисовать. Сам paint не вызывай - проси repaint().
+- В paint рисуют всё заново: фон, потом предметы. Двойная буферизация обычно уже есть (глава «Спрайты и анимация»).
+- getGameAction превращает код клавиши в игровое действие: стрелки и 2/4/6/8 дают одно и то же. KEY_NUM0..KEY_NUM9, KEY_STAR, KEY_POUND - цифры. Софт-клавиши на Nokia: -6 левая, -7 правая, -5 центр (в документации Nokia, глава «3D на телефоне: M3G»).
+- keyRepeated - клавишу держат; keyReleased - отпустили.
+- setFullScreenMode(true) - без заголовка и подписей кнопок.
+
+## Graphics
+
+```
+setColor(0xRRGGBB)
+fillRect, drawRect, fillRoundRect
+drawLine(x1, y1, x2, y2)
+fillArc(x, y, w, h, 0, 360)       круг
+fillTriangle(x1, y1, x2, y2, x3, y3)
+drawString(текст, x, y, якорь)     якорь: TOP|LEFT, BASELINE|HCENTER ...
+drawImage(img, x, y, якорь)
+setFont(Font.getFont(Font.FACE_SYSTEM, Font.STYLE_BOLD, Font.SIZE_LARGE))
+setClip(x, y, w, h)               рисовать только внутри
+drawRGB(int[] пиксели, ...)       свой массив пикселей (глава «Растр и цвет»)
+```
+
+Картинки: Image.createImage("/pic.png") из jar (в JME Javac пока картинок нет - рисуй кодом), Image.createImage(w, h) - изменяемая, рисуй в неё через getGraphics(), Image.createRGBImage - из массива.
+
+## Время и анимация
+
+Три способа:
+1. Поток с циклом и sleep - как в «Змейке» (глава «Змейка шаг за шагом»).
+2. Timer и TimerTask:
+
+```
+Timer t = new Timer();
+t.schedule(new TimerTask() {
+    public void run() {
+        x++;
+        repaint();
+    }
+}, 0, 50);     // сразу, потом каждые 50 мс
+...
+t.cancel();    // при выходе!
+```
+
+3. GameCanvas: getKeyStates() и flushGraphics() - удобнее всего для игр (глава «Спрайты и анимация»).
+
+Обязательно останавливай потоки и таймеры при выходе: иначе они продолжат работать в фоне.
+
+## Хранилище RMS
+
+Файлов у мидлета нет, зато есть RMS (Record Management System) - маленькая база записей-массивов байтов, своя у каждой программы:
+
+```
+RecordStore rs = RecordStore.openRecordStore("scores", true);
+byte[] data = "Анна 120".getBytes("UTF-8");
+int id = rs.addRecord(data, 0, data.length);   // id с 1
+byte[] back = rs.getRecord(id);
+rs.setRecord(id, newData, 0, newData.length);
+rs.deleteRecord(id);
+rs.getNumRecords();
+rs.closeRecordStore();
+```
+
+- Записи - просто байты. Числа и строки упаковывай сам: DataOutputStream поверх ByteArrayOutputStream (writeInt, writeUTF), читай - DataInputStream.
+- Всегда closeRecordStore в finally.
+- Места немного (на Nokia 3109 - сотни КБ на все программы; «Монитор» показывает свободное место).
+- Так «Змейка» хранит рекорд, а Справочник - закладки и журнал инструментов.
+
+## Звук
+
+```
+Manager.playTone(60, 200, 80);    // нота до, 200 мс, громкость 80
+```
+
+Нота 60 - до первой октавы, +1 - полутон выше. Для мелодий - Player из javax.microedition.media (MMAPI). Важно: на телефонах Series 40 одновременно может звучать только один звук.
+
+## Как устроить программу
+
+- MIDlet - только запуск, выход и переключение экранов.
+- Каждый экран - свой класс (Canvas или Form).
+- Правила игры - отдельный класс без графики: его легко проверить (так сделано в «Змейке»).
+- Долгое - в потоке.
+- Создавай объекты заранее, а не в каждом кадре: память маленькая, сборка мусора даёт рывки.
+
+## Конспект главы
+
+- Программа J2ME (MIDlet) живёт в трёх состояниях: Paused → Active → Destroyed (startApp, pauseApp, destroyApp); startApp может вызываться повторно после паузы.
+- Высокоуровневый UI (List, Form, Gauge, TextBox) рисует телефон; для игр и читалки используют низкоуровневый Canvas с paint(Graphics) и repaint().
+- Долгие операции нельзя выполнять в commandAction и keyPressed - их выносят в отдельный Thread, а при pauseApp/hideNotify потоки и таймеры останавливают.
+- Постоянные данные хранятся в RecordStore (RMS) как массивы байтов; RecordStore обязательно закрывают в finally, а большие данные делят на записи ≤ 30 КБ.
+- Звуки в MIDP воспроизводятся через Manager.playTone и MMAPI, причём на Series 40 одновременно звучит только один канал.
+
+## Упражнения и разборы
+
+1. В startApp() ты написал f = new Form("Счёт"); и запускаешь поток таймера без проверки if (f == null). Что случится, если во время работы мидлета придёт входящий звонок и пользователь вернётся в программу?
+Подсказка: какой метод MIDlet система вызовет после завершения звонка?
+Разбор и ответ: при звонке телефон вызовет pauseApp(), а после возврата - снова startApp(). Без проверки if (f == null) создастся вторая Form (пропадут введённые поля) и запустится второй поток таймера поверх первого - анимация ускорится вдвое и потечёт память. Правильно: инициализировать экраны один раз при f == null, а поток останавливать в pauseApp() и аккуратно перезапускать.
+Типичная ошибка: путать конструктор MIDlet со startApp() и думать, что startApp() выполняется ровно один раз за жизнь программы.
+
+2. Как сохранить в RMS счётчик запусков программы (целое int) и показывать его при каждом старте?
+Подсказка: в RecordStore первая запись имеет id = 1, а int из 4 байтов удобно читать и писать через DataInputStream / DataOutputStream.
+Разбор и ответ: открываем RecordStore.openRecordStore("runs", true). Если getNumRecords() == 0, считаем runs = 1 и записываем 4 байта через addRecord (например, старший байт первым: (v >> 24), (v >> 16), (v >> 8), v). Если запись 1 уже есть, читаем её через getRecord(1), собираем int, увеличиваем на 1 и обновляем через setRecord(1, ...). В блоке finally всегда вызываем closeRecordStore().
+Типичная ошибка: обращаться к записи с номером 0 (getRecord(0)) - в RMS нумерация записей начинается с 1, и индекс 0 сразу бросает InvalidRecordIDException.
+
+3. На Canvas ты двигаешь квадрат 10 × 10 стрелками с шагом 5 пикселей. Как гарантировать, что он не уйдёт за границы экрана любого размера (128 × 160, 176 × 220, 240 × 320)?
+Подсказка: максимальная координата левого верхнего угла квадрата шириной 10 равна getWidth() - 10, а не getWidth().
+Разбор и ответ: после сдвига ограничиваем координаты: if (x < 0) x = 0; if (y < 0) y = 0; int maxX = getWidth() - 10; int maxY = getHeight() - 10; if (x > maxX) x = maxX; if (y > maxY) y = maxY;. Привязка к getWidth()/getHeight() вместо жёстких 128 и 160 работает на любом телефоне и при повороте экрана.
+Типичная ошибка: вызывать paint(getGraphics()) вручную из keyPressed() вместо repaint() - на обычном Canvas метода getGraphics() нет, а прямой вызов paint() нарушает цикл отрисовки системы.

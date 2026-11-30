@@ -1,0 +1,15 @@
+# Example configuration for ~/.nokia_gw/agy.conf
+# Supported modes: mock | cli | http
+
+# Safe offline test mode (no external API required):
+mode mock
+
+# Live CLI agent mode (uncomment to enable):
+# mode cli
+# cmd agy -p {prompt}
+# proxy socks5h://127.0.0.1:1080
+# timeout 120
+
+# Offline Whisper voice-prompt settings (requires ~/nokia_gw/stt_venv):
+stt_model base
+stt_lang en

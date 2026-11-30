@@ -1,0 +1,355 @@
+# Шпаргалка по C
+
+Справочные таблицы раздела: форматы printf и scanf, приоритет операций, заголовки и функции, команды gcc и gdb, что нового в C11, C17 и C23. Выводы примеров сняты на Pi (gcc 14.2, glibc 2.41).
+
+## printf: формат
+
+!diag table Частые спецификаторы printf
+Тип|Формат|Заметка
+int / uint|%d / %u|десят.
+size_t|%zu|ptrdiff: %td
+int64_t|PRId64|inttypes.h
+double|%f / %g|scanf: %lf!
+void *|%p|0x...
+!end
+
+```
+%[флаги][ширина][.точность][длина]преобразование
+```
+
+Преобразования:
+
+```
+%d %i   int со знаком
+%u      unsigned
+%x %X   шестнадцатеричное (ff / FF)
+%o      восьмеричное
+%c      символ
+%s      строка (до \0)
+%f      double: 3.141593
+%e      экспоненциальная: 3.141593e+00
+%g      короче из %f и %e: 3.14159
+%a      шестнадцатеричная дробь: 0x1p+0
+%p      указатель (void *)
+%%      знак %
+%n      записать число выведенных символов (опасно)
+```
+
+Модификаторы длины:
+
+```
+hh  char           %hhd %hhu
+h   short          %hd
+l   long           %ld %lu, double в scanf: %lf
+ll  long long      %lld %llu
+j   intmax_t       %jd
+z   size_t         %zu (%zd для ssize_t)
+t   ptrdiff_t      %td
+L   long double    %Lf
+int64_t и т.п.     "%" PRId64, PRIu32, PRIx8
+                   (inttypes.h)
+```
+
+Флаги, ширина, точность:
+
+```
+-      влево: [-42  ]
++      всегда знак: [+7]
+пробел пробел вместо +
+0      нули: [-0042]
+#      префикс: [0xff] [010]
+5      ширина 5: [  -42]
+.2     2 знака после точки: [3.14]
+.3s    не больше 3 символов: [str]
+*      ширина из аргумента: %*d, %.*f
+```
+
+Вывод fmtdemo.c на Pi:
+
+```
+[-42] [  -42] [-42  ] [-0042] [+7]
+[3000000000] [ff] [FF] [0xff] [10] [010]
+[-1234567890123] [16] [-9223372036854775808] [200]
+[3.141593] [3.14] [     3.142] [3.141593e+00]
+[3.14159] [0x1p+0]
+[string] [str] [  string] [string  ] [A] [%]
+[    42] [3.1]
+```
+
+- Тип аргумента должен совпадать с форматом точно: %d с long - UB (gcc предупредит, -Wformat).
+- float в printf продвигается до double: %f подходит для обоих.
+- Строка формата - всегда литерал (глава «Безопасный C»).
+- snprintf(buf, n, ...) возвращает длину полной строки; если результат >= n, вывод обрезан.
+
+## scanf и разбор чисел
+
+```
+%d     int *            %ld  long *
+%u     unsigned *       %lf  double * (не %f!)
+%f     float *          %c   char * (без пропуска пробелов)
+%63s   char[64]: слово, ширина обязательна
+%[^\n] всё до конца строки
+%*d    прочитать и отбросить
+```
+
+```
+int got = sscanf("12 34 hello-world", "%d %d %7s",
+                 &x, &y, word);
+sscanf got 3: 12 34 "hello-w"
+```
+
+scanf возвращает число успешно заполненных полей - проверяйте его. Для ввода пользователя надёжнее fgets + strtol:
+
+```
+static int parse_int(const char *s, int *out)
+{
+    char *end;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end != '\0' || errno == ERANGE ||
+        v < INT_MIN || v > INT_MAX)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
+```
+
+```
+"42" -> 42            "-7" -> -7
+"12abc" -> error      "" -> error
+"x" -> error          "99999999999" -> error
+atoi("12abc")=12 atoi("x")=0
+```
+
+atoi не сообщает об ошибках: «x» и «0» для неё одно и то же.
+
+## Приоритет операций
+
+Сверху - сильнее. Ассоциативность: Л - слева направо, П - справа налево.
+
+```
+ 1  () [] -> .  x++ x--           Л
+    (тип){...} составной литерал
+ 2  ++x --x  + - ! ~  (тип)       П
+    *p  &x  sizeof  _Alignof
+ 3  *  /  %                       Л
+ 4  +  -                          Л
+ 5  <<  >>                        Л
+ 6  <  <=  >  >=                  Л
+ 7  ==  !=                        Л
+ 8  &                             Л
+ 9  ^                             Л
+10  |                             Л
+11  &&                            Л
+12  ||                            Л
+13  ?:                            П
+14  =  +=  -=  *=  /=  %=         П
+    <<=  >>=  &=  ^=  |=
+15  ,                             Л
+```
+
+Запомнить ловушки:
+
+```
+a & b == c    ->  a & (b == c)
+a << 1 + 2    ->  a << 3
+*p++          ->  *(p++)
+!a == b       ->  (!a) == b
+a = b = c     ->  a = (b = c)
+x = a ? b : c = d  - ошибка в C
+```
+
+Порядок вычисления операндов не задан (кроме &&, ||, ?: и запятой): f() + g() может вызвать g первой.
+
+## Заголовки и главные функции
+
+```
+stdio.h   printf fprintf snprintf puts fputs
+          fopen fclose fread fwrite fgets
+          fseek ftell rewind fflush perror
+          getline (POSIX)
+stdlib.h  malloc calloc realloc free
+          strtol strtoul strtod atoi
+          qsort bsearch abs exit atexit
+          getenv system rand(не для крипто)
+string.h  strlen strcmp strncmp strchr strrchr
+          strstr strtok_r memcpy memmove
+          memset memcmp memchr strerror strdup
+ctype.h   isalpha isdigit isspace toupper
+          (аргумент - unsigned char или EOF!)
+stdint.h  int8_t..uint64_t intptr_t SIZE_MAX
+inttypes.h PRId64 PRIu32 strtoimax
+stddef.h  size_t ptrdiff_t NULL offsetof
+stdbool.h bool true false (в C23 не нужен)
+limits.h  INT_MAX INT_MIN CHAR_BIT LONG_MAX
+errno.h   errno ENOENT EINVAL ...
+assert.h  assert static_assert
+math.h    sqrt pow sin fabs floor (-lm)
+time.h    time clock_gettime strftime localtime_r
+stdatomic.h atomic_int atomic_fetch_add
+threads.h thrd_create mtx_lock (C11)
+signal.h  sigaction raise SIGINT
+```
+
+POSIX (Linux):
+
+```
+unistd.h    read write close lseek fork execvp
+            pipe dup2 getpid sleep access unlink
+fcntl.h     open O_* fcntl
+sys/stat.h  stat fstat mkdir chmod S_IS*
+dirent.h    opendir readdir closedir
+sys/wait.h  waitpid WIFEXITED WEXITSTATUS
+sys/mman.h  mmap munmap shm_open
+pthread.h   pthread_create mutex cond
+sys/socket.h socket bind listen accept connect
+netinet/in.h sockaddr_in htons
+arpa/inet.h inet_pton inet_ntop
+poll.h      poll;  sys/epoll.h  epoll_*
+sys/ioctl.h ioctl
+```
+
+## gcc: однострочники
+
+```
+gcc -std=c17 -Wall -Wextra -O2 -g a.c -o a  обычная
+gcc -O0 -g3 a.c                       для отладки
+gcc -g -fsanitize=address,undefined a.c   санитайзеры
+gcc -g -fsanitize=thread -pthread a.c     гонки
+gcc -O2 -fhardened a.c                    защиты
+gcc -E a.c | less                     после препроцессора
+gcc -S -O2 -fverbose-asm a.c          ассемблер
+gcc -c a.c && nm a.o                  символы
+gcc -shared -fPIC lib.c -o libx.so    библиотека
+gcc a.c -L. -lx -Wl,-rpath,'$ORIGIN'  с .so рядом
+gcc -MMD -MP -c a.c                   зависимости .d
+gcc -dM -E - </dev/null               все макросы
+gcc -fanalyzer a.c                    статанализ
+gcc -Q --help=warnings | grep enabled что включено
+```
+
+## gdb: однострочники
+
+```
+gdb -q --args ./a x y           с аргументами
+gdb -batch -ex run -ex bt --args ./a x   стек падения
+gdb ./a core                    разбор дампа
+gdb -p PID                      к работающему
+(gdb) b f / b a.c:42 / tb 42    точки
+(gdb) b 42 if i == 99           условная
+(gdb) r  n  s  c  fin  u 50     ход
+(gdb) bt full                   стек с переменными
+(gdb) p *p@n   p/x v   ptype v  печать
+(gdb) x/8xg $sp                 8 слов со стека
+(gdb) info reg                  регистры
+(gdb) watch v / rwatch / awatch наблюдение
+(gdb) disas /s                  ассемблер с исходником
+(gdb) thread apply all bt       стеки всех потоков
+(gdb) set print pretty on       структуры красиво
+(gdb) layout src                TUI; Ctrl+X A выход
+```
+
+## Прочее одной строкой
+
+```
+strace -f -e trace=file,network ./a   вызовы ядра
+strace -c ./a                         сводка
+ltrace ./a                            вызовы библиотек
+valgrind --leak-check=full ./a        память
+perf stat ./a; perf record -g ./a; perf report
+objdump -dS a | less                  дизассемблер
+readelf -lW a / -d a / -SW a          сегменты, .so
+ulimit -c unlimited                   разрешить core
+coredumpctl gdb                       последний дамп
+make -j4; make clean; make V=1        сборка
+```
+
+## Что нового: C11, C17, C23
+
+!diag table Эволюция стандартов C
+Станд.|Макрос|Главное
+C99|199901L|stdint, inline
+C11|201112L|_Generic, atomic
+C17|201710L|исправления C11
+C23|202311L|nullptr, ckd_*,{}
+!end
+
+Значение __STDC_VERSION__: C99 - 199901L, C11 - 201112L, C17 - 201710L, C23 - 202311L. Gcc 14 с -std=c23 пока сообщает 202000L (проверено), окончательное значение - в gcc 15, где gnu23 стал режимом по умолчанию.
+
+## Новое в C11
+
+- _Generic - выбор по типу;
+- _Static_assert (static_assert в assert.h);
+- _Alignas, _Alignof, aligned_alloc;
+- _Noreturn;
+- _Thread_local, threads.h - потоки, мьютексы;
+- stdatomic.h - атомики и порядок памяти;
+- анонимные struct и union внутри структур;
+- u8"строка", char16_t и char32_t (uchar.h);
+- gets удалена; Annex K (функции _s) - необязательная и почти нигде не реализована;
+- VLA стали необязательными.
+
+## Новое в C17 (C18)
+
+Только исправления неточностей C11, новых возможностей нет.
+
+## Новое в C23
+
+Проверено на Pi с gcc 14 -std=c23:
+
+```
+constexpr int SIZE = 4;               /* константа */
+enum color : unsigned char { RED, GREEN };
+[[nodiscard]] static int twice(int x) { ... }
+
+int *p = nullptr;                     /* nullptr */
+bool ok = true;                       /* ключевые слова */
+auto big = 1'000'000;                 /* разделитель */
+unsigned mask = 0b1011'0000;          /* двоичный */
+typeof(big) copy = big;               /* typeof */
+int arr[SIZE] = {};                   /* пустой иниц. */
+static_assert(sizeof(enum color) == 1); /* без текста */
+bool ovf = ckd_add(&r, 2147483647, 1);  /* stdckdint.h */
+stdc_count_ones(mask);                /* stdbit.h */
+```
+
+```
+1 1000000 0 176 1 8
+ckd_add overflow=1, p=(nil)
+popcount(0b1011'0000)=3, bit_width(1000)=10
+__STDC_VERSION__=202000
+```
+
+Ещё в C23:
+- атрибуты [[deprecated]], [[fallthrough]], [[maybe_unused]], [[noreturn]];
+- bool, true, false, alignas, alignof, static_assert, thread_local - ключевые слова, без заголовков;
+- _BitInt(N) - целые произвольной ширины;
+- #elifdef, #elifndef, __has_include, __VA_OPT__;
+- #embed - вставить файл как массив байт. В gcc 14 его нет (проверено: «invalid preprocessing directive #embed»), появился в gcc 15;
+- memset_explicit, strdup и strndup в стандарте, unreachable();
+- только дополнительный код для знаковых целых;
+- функции без прототипа в стиле K&R удалены: int f() теперь значит int f(void).
+
+## Конспект главы
+
+- В printf тип аргумента должен точно совпадать со спецификатором (%zu для size_t, PRId64 для int64_t); в scanf для double обязателен %lf, а для строк — явная ширина (%63s).
+- Для разбора чисел из ввода вместо atoi используй fgets + strtol с проверкой end == s, *end != '\0', errno == ERANGE и границ типа.
+- Главные ловушки приоритетов — смешивание &, << со сравнениями и сложением (всегда ставь скобки) и передача знакового char в функции ctype.h (нужно приводить к (unsigned char)).
+- C23 сделал bool/nullptr/static_assert ключевыми словами, добавил безопасную арифметику stdckdint.h (ckd_add/mul), memset_explicit, пустой инициализатор {} и запретил функции без прототипа.
+
+## Упражнения и разборы
+
+1. Почему вызов isalpha(s[i]) на строке char s[] = "привет"; вызывает UB на платформе x86, и как написать правильно?
+Подсказка: какой диапазон значений требуют функции заголовка ctype.h?
+Разбор и ответ: функции ctype.h (isalpha, isdigit, isspace, toupper) принимают только значения unsigned char (0..255) или EOF (-1). На x86 тип char знаковый, поэтому байты кириллицы в UTF-8 (>= 0x80) при продвижении к int становятся отрицательными (-128..-1), что вызывает UB (выход за границы внутренней таблицы). Правильно: isalpha((unsigned char)s[i]).
+Типичная ошибка: проверять код только на английском ASCII, где все байты 0..127 и ошибка не проявляется.
+
+2. Почему программа double x; scanf("%f", &x); печатает мусор, хотя printf("%f", x); работает правильно?
+Подсказка: происходит ли продвижение float -> double для указателей, переданных в scanf?
+Разбор и ответ: в printf аргумент float передаётся по значению и автоматически продвигается до double, поэтому %f ожидает double. В scanf передаётся указатель: %f записывает 4 байта (float *) в 8-байтный double, оставляя половину байт неинициализированной и нарушая формат IEEE 754. Для double в scanf всегда нужен %lf.
+Типичная ошибка: отключать -Wformat или игнорировать предупреждение компилятора о несовпадении типов в scanf.
+
+3. Чем разбор строки функцией strtol лучше atoi("12abc") и atoi("99999999999")?
+Подсказка: проверь, как atoi отличает ошибочный ввод от валидного числа 0 или переполнения.
+Разбор и ответ: atoi("12abc") молча вернёт 12, atoi("x") вернёт 0 (неотличимо от "0"), а при переполнении поведение atoi вообще не определено (UB). Функция strtol записывает в end указатель на первый неразобранный символ (можно проверить *end == '\0' и end != s) и при выходе за диапазон выставляет errno = ERANGE.
+Типичная ошибка: проверять errno == ERANGE после strtol, не обнулив предварительно errno = 0 перед вызовом.

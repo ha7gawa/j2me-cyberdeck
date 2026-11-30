@@ -1,0 +1,255 @@
+# Ядро Linux: память, замки, прерывания
+
+Продолжение главы «Ядро Linux: модули и драйверы»: как драйвер выделяет память, какие замки можно брать в каком контексте, как обрабатываются прерывания и DMA, как устройство описывается деревом устройств на Raspberry Pi и почему ядро может отказаться грузить модуль.
+
+> Что проверено. Модуль cbled и оверлей собраны на Pi под ядро 6.18.50+rpt-rpi-v8 (make W=1 без предупреждений, dtc без ошибок), но не загружались: на Pi нет прав root. Схема обработчика прерывания не собиралась.
+
+## kmalloc и флаги GFP
+
+```
+p = kmalloc(n, GFP_KERNEL);         /* мусор внутри */
+p = kzalloc(n, GFP_KERNEL);         /* нули */
+p = kmalloc_array(cnt, size, GFP_KERNEL); /* проверка */
+p = kcalloc(cnt, size, GFP_KERNEL);       /* cnt*size */
+kfree(p);                           /* kfree(NULL) - ок */
+v = vmalloc(n);  vfree(v);          /* большие блоки */
+p = devm_kzalloc(dev, n, GFP_KERNEL); /* free сам */
+```
+
+- kmalloc даёт физически непрерывную память (нужно для DMA), большие куски могут не найтись. vmalloc - непрерывная только виртуально, для мегабайтов.
+- GFP_KERNEL - может уснуть, ожидая освобождения памяти. Только в контексте процесса, без спинлоков.
+- GFP_ATOMIC - не спит, берёт из резерва, чаще возвращает NULL. В обработчиках прерываний, таймерах, под спинлоком.
+- GFP_NOWAIT - не спит и не трогает резерв.
+- Результат проверяется всегда: NULL -> -ENOMEM.
+- devm_* - ресурсы, привязанные к устройству: освобождаются сами при отвязке драйвера. Меньше путей отката.
+
+## Контекст, спинлок и мьютекс
+
+!diag table Мьютекс и спинлок в ядре
+Свойство|Мьютекс|Спинлок
+Ожидание|Спит|Крутится
+Контекст|Процесс|Везде/IRQ
+Спать внутри|Можно|НЕЛЬЗЯ!
+С hard IRQ|Нет|irqsave
+!end
+
+Главное правило ядра: в атомарном контексте спать нельзя. Атомарный контекст - обработчик прерывания, softirq, таймер, тасклет, код под спинлоком или с выключенной вытесняемостью. «Спать» - всё, что может ждать: mutex_lock, kmalloc(GFP_KERNEL), copy_to_user, msleep.
+
+```
+                 мьютекс           спинлок
+ожидание         спит              крутится
+где можно        процесс           везде
+держать долго    можно             нет (мкс)
+внутри спать     можно             НЕЛЬЗЯ
+с прерываниями   нет               spin_lock_irqsave
+```
+
+- Данные общие с обработчиком прерывания: spin_lock_irqsave(&lock, flags) / spin_unlock_irqrestore - иначе прерывание на том же ядре попытается взять уже взятый замок, и ядро зависнет.
+- Общие с softirq или таймером: spin_lock_bh (внимание: spin_lock_bh НЕЛЬЗЯ вызывать внутри аппаратного прерывания hard IRQ - это приводит к deadlock; при общих данных с hard IRQ всегда используйте spin_lock_irqsave). Так сделано в модуле cbook из прошлой главы (собран на Pi):
+
+```
+static struct timer_list tick_timer;
+static DEFINE_SPINLOCK(tick_lock);
+static u64 ticks;            /* под tick_lock */
+
+static void tick_fn(struct timer_list *t)
+{
+    /* softirq: не спать, без мьютексов */
+    spin_lock(&tick_lock);
+    ticks++;
+    spin_unlock(&tick_lock);
+    mod_timer(&tick_timer, jiffies + HZ);  /* через 1 с */
+}
+
+/* init: */
+timer_setup(&tick_timer, tick_fn, 0);
+mod_timer(&tick_timer, jiffies + HZ);
+/* exit - первым делом, до освобождения данных: */
+timer_delete_sync(&tick_timer);
+
+/* чтение для /proc/cbook, контекст процесса: */
+spin_lock_bh(&tick_lock);    /* и запретить softirq */
+t = ticks;
+spin_unlock_bh(&tick_lock);
+```
+
+Если бы чтение взяло простой spin_lock, а таймер сработал на том же ядре, пока замок взят, - таймер крутился бы вечно, ожидая замок, который не отпустят: ядро зависло.
+
+- Простые счётчики - atomic_t, refcount_t.
+- Отладка: ядро с CONFIG_DEBUG_ATOMIC_SLEEP напишет «BUG: sleeping function called from invalid context», lockdep (CONFIG_PROVE_LOCKING) найдёт неверный порядок замков до того, как он приведёт к зависанию.
+
+## Прерывания и нижние половины
+
+!diag flow Потоковое прерывание (Threaded IRQ)
+Аппаратное IRQ -> верхняя половина (my_irq)
+Проверить STATUS и сбросить флаг (мкс)
+Вернуть IRQ_WAKE_THREAD
+Поток ядра (my_thread): мьютексы, I2C, сон OK
+!end
+
+Устройство сообщает о событии прерыванием. Обработчик (верхняя половина) прерывает что угодно, поэтому должен быть коротким: прочитать статус, подтвердить прерывание, запланировать остальное.
+
+Схема (не собиралась):
+
+```
+static irqreturn_t my_irq(int irq, void *dev_id)
+{
+    struct my_dev *d = dev_id;
+    if (!(readl(d->regs + STATUS) & IRQ_PENDING))
+        return IRQ_NONE;          /* не наше (общая линия) */
+    writel(IRQ_PENDING, d->regs + STATUS); /* подтвердить */
+    return IRQ_WAKE_THREAD;       /* дальше - в потоке */
+}
+
+static irqreturn_t my_thread(int irq, void *dev_id)
+{
+    /* контекст процесса: можно спать, мьютексы, i2c */
+    return IRQ_HANDLED;
+}
+
+ret = devm_request_threaded_irq(dev, irq, my_irq,
+        my_thread, IRQF_ONESHOT, "mydev", d);
+```
+
+Нижние половины (bottom halves) - отложенная работа:
+- потоковое прерывание (threaded IRQ, выше) - сейчас предпочтительно для большинства драйверов;
+- workqueue (schedule_work) - контекст процесса, можно спать;
+- softirq и тасклеты - атомарный контекст, быстро; тасклеты считаются устаревшими;
+- таймеры (timer_setup, mod_timer) - тоже softirq.
+
+## DMA
+
+DMA (прямой доступ к памяти) - устройство само читает и пишет оперативную память, без процессора: сетевые карты, диски, звук, камеры.
+
+- Устройство видит не виртуальные адреса, а адреса шины (DMA-адреса). Их выдаёт DMA API, не virt_to_phys.
+- dma_alloc_coherent - буфер, который процессор и устройство видят согласованно (для колец дескрипторов).
+- Потоковое отображение: dma_map_single перед передачей, dma_unmap_single после. Эти вызовы чистят и сбрасывают кэш процессора - на ARM, в отличие от x86, кэш с устройствами согласован не всегда.
+- dma_set_mask_and_coherent - сколько бит адреса умеет устройство (часть периферии Pi 4 видит только нижние 1 ГБ).
+- IOMMU ограничивает, куда устройство может писать. Без него любое PCIe или Thunderbolt-устройство читает всю память - это DMA-атаки.
+
+## Дерево устройств и оверлеи на Pi
+
+На ARM устройства на плате не обнаруживаются сами, как PCI. Их описывает дерево устройств (device tree): текстовый .dts, компилируемый в двоичный .dtb, который загрузчик передаёт ядру. Драйвер находится по строке compatible.
+
+Оверлей добавляет узел к дереву Pi:
+
+```
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2711";
+    fragment@0 {
+        target-path = "/";
+        __overlay__ {
+            cbled {
+                compatible = "cbook,led";
+                led-gpios = <&gpio 17 0>; /* 0 = high */
+                cbook,blinks = <3>;
+                status = "okay";
+            };
+        };
+    };
+};
+```
+
+Компиляция на Pi (dtc там есть):
+
+```
+$ dtc -@ -I dts -O dtb -o cbled.dtbo cbled-overlay.dts
+$ fdtdump cbled.dtbo
+...
+    led-gpios = <0xffffffff 0x00000011 0x00000000>;
+    __fixups__ {
+        gpio = "/fragment@0/__overlay__/cbled:led-gpios:0";
+    };
+```
+
+Ссылка &gpio пока пустая (0xffffffff) - её заполнит загрузчик по __fixups__, когда наложит оверлей на основное дерево. 0x11 = 17 - номер линии.
+
+Драйвер, которого найдёт этот узел (собран на Pi):
+
+```
+static int cbled_probe(struct platform_device *pdev)
+{
+    struct device *dev = &pdev->dev;
+    struct gpio_desc *led;
+    u32 blinks = 1;
+
+    device_property_read_u32(dev, "cbook,blinks", &blinks);
+    led = devm_gpiod_get(dev, "led", GPIOD_OUT_LOW);
+    if (IS_ERR(led))
+        return dev_err_probe(dev, PTR_ERR(led),
+                             "no led gpio\n");
+    gpiod_set_value(led, 1);
+    dev_info(dev, "probed, blinks=%u\n", blinks);
+    return 0;
+}
+
+static const struct of_device_id cbled_of[] = {
+    { .compatible = "cbook,led" },
+    { }
+};
+MODULE_DEVICE_TABLE(of, cbled_of);
+```
+
+devm_gpiod_get(dev, "led", ...) берёт свойство led-gpios. MODULE_DEVICE_TABLE даёт модулю псевдоним (modinfo: alias of:N*T*Ccbook,led), по которому udev загрузит его сам, увидев узел (если модуль установлен в /lib/modules и выполнен depmod).
+
+Включение (требует root, не выполнялось):
+
+```
+sudo cp cbled.dtbo /boot/firmware/overlays/
+# в /boot/firmware/config.txt строка:
+dtoverlay=cbled
+# или сразу, без перезагрузки:
+sudo dtoverlay cbled.dtbo
+dtoverlay -l
+```
+
+Готовых оверлеев на Pi 386 (/boot/firmware/overlays, описание - README там же). Светодиод без своего драйвера: dtoverlay=gpio-led,gpio=17,trigger=heartbeat. Посмотреть текущее дерево: dtc -I fs /proc/device-tree | less.
+
+## Подпись модулей и Secure Boot
+
+- На ядре этого Pi CONFIG_MODULE_SIG не включён (проверено по /boot/config-6.18.50+rpt-rpi-v8), kernel.modules_disabled = 0: root загрузит любой модуль.
+- На ПК-дистрибутивах (Ubuntu, Fedora, Debian) с включённым UEFI Secure Boot ядро в режиме lockdown отказывается грузить неподписанный модуль: insmod выдаёт «Key was rejected by service».
+- Подпись: scripts/sign-file sha256 key.priv key.der mymod.ko из дерева исходников ядра. Свой ключ регистрируется в shim как MOK: sudo mokutil --import key.der, затем подтверждение при перезагрузке. Так делает DKMS для сторонних драйверов.
+- После загрузки нужных модулей можно запретить новые: sysctl kernel.modules_disabled=1 (обратно только перезагрузкой). Это сильно мешает руткитам.
+- У Pi 4 и 5 свой «secure boot» загрузчика: подписанный boot.img и ключ в однократно программируемой памяти (OTP) SoC. Включение необратимо - читать документацию Raspberry Pi до, а не после.
+
+> Модуль ядра - это полный контроль над машиной. Загружайте только то, что собрали сами или получили из пакетов дистрибутива.
+
+## Отладка в ядре
+
+- pr_debug и dev_dbg выключены, пока не включены через dynamic debug: echo 'module cbook +p' > /sys/kernel/debug/dynamic_debug/control.
+- Oops в dmesg: строка «pc : cb_read+0x44/0x120 [cbook]» - функция и смещение; номер строки даст scripts/faddr2line cbook.ko cb_read+0x44.
+- KASAN - ASan для ядра (CONFIG_KASAN), kmemleak - утечки, KCSAN - гонки.
+- Удобнее всего - ядро в QEMU с gdb через -s -S.
+
+## Конспект главы
+
+- В атомарном контексте (IRQ, softirq, таймер, под спинлоком) спать запрещено: используй GFP_ATOMIC, спинлоки (spin_lock_irqsave для общих данных с hard IRQ, spin_lock_bh — с softirq) и не вызывай mutex_lock или copy_to_user.
+- Предпочтительный способ обработки прерываний — devm_request_threaded_irq: быстрая верхняя половина сбрасывает флаг и будит поток ядра, где уже можно спать и работать с I2C/SPI.
+- Для DMA нужны адреса шины через DMA API (dma_alloc_coherent / dma_map_single), который синхронизирует кэши на ARM, а не virt_to_phys.
+- На ARM железо описывается деревом устройств (Device Tree, строка compatible и оверлеи .dtbo), а при включённом Secure Boot модули ядра обязаны быть подписаны.
+
+## Упражнения и разборы
+
+1. В обработчике таймера (tick_fn) драйвер вызвал kmalloc(256, GFP_KERNEL) и mutex_lock(&lock). Что произойдёт?
+Подсказка: в каком контексте выполняются таймеры Linux (timer_setup / mod_timer)?
+Разбор и ответ: таймеры выполняются в контексте softirq (атомарный контекст), где планировщик не может усыпить задачу. И GFP_KERNEL, и mutex_lock могут заснуть — ядро выдаст «BUG: sleeping function called from invalid context» или намертво повиснет. Нужны GFP_ATOMIC и спинлок.
+Типичная ошибка: думать, что раз памяти много и мьютекс «обычно свободен», то вызов безопасен — при нагрузке или отладке CONFIG_DEBUG_ATOMIC_SLEEP система упадёт.
+
+2. Почему для данных, общих между контекстом процесса (read) и обработчиком таймера (softirq), нельзя использовать обычный spin_lock() в read()?
+Подсказка: представь, что таймер сработал на том же самом ядре процессора, пока read() держит спинлок.
+Разбор и ответ: прерывание таймера вытеснит код read() на том же ядре и попытается взять тот же spin_lock(). Оно будет вечно крутиться в цикле, не давая read() дойти до spin_unlock() — мгновенный deadlock ядра. В контексте процесса нужно вызывать spin_lock_bh() (запретить softirq на этом ядре), а если данные общие с hard IRQ — spin_lock_irqsave().
+Типичная ошибка: использовать spin_lock_bh() для данных, к которым обращается аппаратное прерывание (hard IRQ) — оно всё равно прервёт softirq и вызовет deadlock.
+
+3. В функции module_exit сначала вызвали kfree(dev), а строкой ниже — timer_delete_sync(&tick_timer). В чём опасность?
+Подсказка: может ли таймер сработать на другом ядре между двумя строками?
+Разбор и ответ: да — пока выполняется kfree(dev), таймер может сработать на соседнем CPU и обратиться к уже освобождённой структуре dev (use-after-free в ядре -> oops). Всегда сначала останавливайте таймеры (timer_delete_sync), прерывания и ворккью, и только потом освобождайте память.
+Типичная ошибка: вызывать устаревший del_timer (асинхронный) вместо timer_delete_sync — он не ждёт завершения уже запущенного обработчика на другом ядре.
+
+4. Как ядро Linux на Raspberry Pi узнаёт, что для узла cbled в Device Tree нужно вызвать именно драйвер cbled_probe?
+Подсказка: посмотри на свойство compatible в .dts и таблицу of_device_id в драйвере.
+Разбор и ответ: ядро сопоставляет строку compatible = "cbook,led" из узла Device Tree с массивом struct of_device_id cbled_of[] драйвера. Макрос MODULE_DEVICE_TABLE(of, cbled_of) добавляет алиас в метаданные .ko, благодаря чему udev даже сам подгружает модуль при появлении узла.
+Типичная ошибка: оставить status = "disabled" в оверлее или забыть обновить зависимости модулей командой depmod.

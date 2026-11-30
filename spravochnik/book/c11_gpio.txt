@@ -1,0 +1,251 @@
+# Pi из C: GPIO, I2C, SPI
+
+Как программа на C управляет выводами и шинами Raspberry Pi из пространства пользователя: через устройства /dev/gpiochip0, /dev/i2c-N и /dev/spidevB.C, без root и без своего драйвера. Регистры в памяти и микроконтроллеры - в главе «Регистры и микроконтроллеры». Примеры собраны и запущены на Pi 4 (только чтение: ни один вывод не переключался - к плате может быть что-то подключено).
+
+## Перед тем как подключать
+
+- Логика Pi - 3,3 В. 5 В на вход GPIO сжигают SoC. Датчики на 5 В - через преобразователь уровней.
+- Ток с вывода - единицы миллиампер (рекомендуют до 16 мА, суммарно меньше). Светодиод - через резистор 330 Ом - 1 кОм, реле и моторы - через транзистор и диод.
+- Номера: в программах - номер линии BCM (GPIO17), а не номер штырька на разъёме (GPIO17 - штырёк 11). Схема разъёма: pinout.xyz или команда pinout.
+- Права: /dev/gpiochip0 принадлежит группе gpio, /dev/i2c-* - группе i2c, /dev/spidev* - spi. Пользователь на Pi в этих группах - root не нужен.
+
+!diag pinout Pi GPIO (1..14)
+1 3V3:p|2 5V:p
+3 SDA:i|4 5V:p
+5 SCL:i|6 GND:g
+7 GP4:d|8 TXD14:u
+9 GND:g|10 RXD15:u
+11 GP17:d|12 GP18:d
+13 GP27:d|14 GND:g
+!end
+
+!diag wave SPI (реж. 0) и I2C
+CS|1000000001
+SCLK|0010101010
+MOSI|0011001010
+SDA|1100110011
+SCL|1110101011
+!end
+
+## GPIO: символьное устройство, не sysfs
+
+Старый интерфейс /sys/class/gpio (echo 17 > export) устарел с ядра 4.8. Почему не стоит:
+- номера глобальные и меняются между ядрами. На этом Pi в /sys/class/gpio лежат gpiochip512 и gpiochip570: GPIO17 там - номер 529, а не 17. Старые инструкции «echo 17 > export» не работают;
+- упавшая программа оставляет вывод занятым и настроенным;
+- нет меток времени у фронтов, нет атомарной работы с несколькими линиями.
+
+Современный путь - /dev/gpiochipN (uAPI v2, ядро 5.10+) напрямую или через библиотеку libgpiod. Линию держит дескриптор: процесс умер - линия освобождена.
+
+Утилиты из пакета gpiod (на Pi установлены, синтаксис v2):
+
+```
+$ gpiodetect
+gpiochip0 [pinctrl-bcm2711] (58 lines)
+gpiochip1 [raspberrypi-exp-gpio] (8 lines)
+$ gpioinfo -c gpiochip0 17
+gpiochip0 17  "GPIO17"  input
+$ gpioget -c gpiochip0 17
+"17"=inactive
+gpioset -c gpiochip0 17=1          # выход (не запускалось)
+gpiomon -c gpiochip0 -e both 17    # ждать фронты
+```
+
+На Pi 5 выводы разъёма обслуживает чип RP1: ищите его по метке pinctrl-rp1 в gpiodetect, а не по номеру.
+
+## GPIO uAPI v2 напрямую
+
+Без библиотек, только linux/gpio.h (есть всегда):
+
+```
+int chip = open("/dev/gpiochip0", O_RDONLY | O_CLOEXEC);
+
+struct gpiochip_info ci;
+ioctl(chip, GPIO_GET_CHIPINFO_IOCTL, &ci);
+
+struct gpio_v2_line_info li;
+memset(&li, 0, sizeof li);
+li.offset = 17;
+ioctl(chip, GPIO_V2_GET_LINEINFO_IOCTL, &li);
+/* li.flags: USED, OUTPUT, ... */
+
+struct gpio_v2_line_request req;
+memset(&req, 0, sizeof req);
+req.offsets[0] = 17;
+req.num_lines = 1;
+strcpy(req.consumer, "cbook");
+req.config.flags = GPIO_V2_LINE_FLAG_INPUT |
+                   GPIO_V2_LINE_FLAG_EDGE_RISING |
+                   GPIO_V2_LINE_FLAG_EDGE_FALLING;
+ioctl(chip, GPIO_V2_GET_LINE_IOCTL, &req);
+close(chip);              /* req.fd живёт сам по себе */
+
+struct gpio_v2_line_values v = { .mask = 1 };
+ioctl(req.fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &v);
+
+struct pollfd p = { .fd = req.fd, .events = POLLIN };
+if (poll(&p, 1, 2000) > 0) {
+    struct gpio_v2_line_event e;
+    read(req.fd, &e, sizeof e);
+    /* e.id: RISING_EDGE/FALLING_EDGE, e.timestamp_ns */
+}
+close(req.fd);            /* линия освобождена */
+```
+
+Вывод на Pi:
+
+```
+$ ./gpio_v2 17
+gpiochip0 [pinctrl-bcm2711] 58 lines
+line 17 "GPIO17" free in
+value = 0
+no edge in 2 s
+$ ./gpio_v2 2
+line 2 "GPIO2" free in
+value = 1                 <- на GPIO2 (SDA) подтяжка вверх
+no edge in 2 s
+```
+
+- Фронты приходят событиями в дескриптор с меткой времени ядра: не нужно опрашивать в цикле и не теряются короткие импульсы.
+- Для выхода - флаг GPIO_V2_LINE_FLAG_OUTPUT и GPIO_V2_LINE_SET_VALUES_IOCTL. Подтяжки: GPIO_V2_LINE_FLAG_BIAS_PULL_UP / _PULL_DOWN. Антидребезг - атрибут GPIO_V2_LINE_ATTR_ID_DEBOUNCE.
+- Одной заявкой можно взять до 64 линий и менять их одновременно.
+
+## Библиотека libgpiod v2
+
+Удобнее, чем голые ioctl. Заголовка gpiod.h на Pi не было (нужен пакет libgpiod-dev). Пример собран на Pi против libgpiod-dev 2.2.1, распакованного во временный каталог без установки, но не запускался - он переключает GPIO17.
+
+```
+/* gcc blink.c -lgpiod */
+#include <gpiod.h>
+
+const unsigned int off = 17;
+struct gpiod_chip *chip =
+    gpiod_chip_open("/dev/gpiochip0");
+struct gpiod_line_settings *s =
+    gpiod_line_settings_new();
+gpiod_line_settings_set_direction(s,
+    GPIOD_LINE_DIRECTION_OUTPUT);
+struct gpiod_line_config *lc = gpiod_line_config_new();
+gpiod_line_config_add_line_settings(lc, &off, 1, s);
+struct gpiod_request_config *rc =
+    gpiod_request_config_new();
+gpiod_request_config_set_consumer(rc, "blink");
+struct gpiod_line_request *req =
+    gpiod_chip_request_lines(chip, rc, lc);
+for (int i = 0; i < 6; i++) {
+    gpiod_line_request_set_value(req, off,
+        i % 2 ? GPIOD_LINE_VALUE_INACTIVE
+              : GPIOD_LINE_VALUE_ACTIVE);
+    usleep(250000);
+}
+gpiod_line_request_release(req);
+/* + *_free для settings, configs; gpiod_chip_close */
+```
+
+> API libgpiod v1 (gpiod_chip_get_line, gpiod_line_request_output) в версии 2 удалён. Большинство статей в сети - про v1 и на Debian 13 не соберутся.
+
+Из Python: пакет python3-libgpiod (на Pi есть).
+
+## I2C
+
+Двухпроводная шина (SDA, SCL) с адресами устройств: датчики, EEPROM, часы, дисплеи. На Pi шина разъёма включается строкой dtparam=i2c_arm=on в /boot/firmware/config.txt и появляется как /dev/i2c-1. Сейчас на этом Pi она выключена: есть только /dev/i2c-20 и /dev/i2c-21 - шины DDC двух портов HDMI.
+
+Чтение регистров одной транзакцией (запись адреса регистра, повторный START, чтение):
+
+```
+static int i2c_read_reg(int fd, uint8_t addr, uint8_t reg,
+                        uint8_t *buf, uint16_t n)
+{
+    struct i2c_msg m[2] = {
+        { .addr = addr, .flags = 0, .len = 1,
+          .buf = &reg },
+        { .addr = addr, .flags = I2C_M_RD, .len = n,
+          .buf = buf },
+    };
+    struct i2c_rdwr_ioctl_data d = { m, 2 };
+    return ioctl(fd, I2C_RDWR, &d) == 2 ? 0 : -1;
+}
+
+int fd = open("/dev/i2c-20", O_RDWR);
+unsigned long f;
+ioctl(fd, I2C_FUNCS, &f);     /* что умеет контроллер */
+uint8_t b[8];
+i2c_read_reg(fd, 0x50, 0, b, 8);
+```
+
+Монитор отдаёт по адресу 0x50 свой EDID. Вывод на Pi:
+
+```
+$ ./i2c /dev/i2c-20 0x50
+I2C=1 SMBUS_BYTE_DATA=1
+0x50 reg 0..7: 00 ff ff ff ff ff ff 00
+$ ./i2c /dev/i2c-21 0x50
+I2C_RDWR: Remote I/O error
+```
+
+00 FF FF FF FF FF FF 00 - фиксированный заголовок EDID: на HDMI0 монитор есть. На втором порту никто не ответил ACK - ошибка EREMOTEIO.
+
+- Адреса 7-битные (0x03-0x77). Утилиты i2cdetect, i2cget из пакета i2c-tools (на Pi не установлены).
+- Проще для одного устройства: ioctl(fd, I2C_SLAVE, addr), потом обычные read и write - но тогда запись адреса и чтение идут двумя транзакциями со STOP между ними, часть датчиков так не работает.
+- SMBus-функции (i2c_smbus_read_byte_data) - в libi2c.
+- Шине нужны подтягивающие резисторы; на выводах 2 и 3 Pi они уже стоят (1,8 кОм) - поэтому GPIO2 читался как 1.
+
+> Не пишите наугад в устройства на чужих шинах: по адресу 0x50 бывает EEPROM, и запись испортит, например, EDID монитора или конфигурацию платы расширения.
+
+## SPI
+
+Четыре провода (SCLK, MOSI, MISO, CS), полный дуплекс: за каждый отправленный байт приходит принятый. Быстрее I2C, без адресов - устройство выбирается линией CS. Включение: dtparam=spi=on, устройства /dev/spidev0.0 и /dev/spidev0.1.
+
+```
+int fd = open("/dev/spidev0.0", O_RDWR);
+uint8_t mode = SPI_MODE_0, bits = 8;
+uint32_t hz = 1000000;
+ioctl(fd, SPI_IOC_WR_MODE, &mode);
+ioctl(fd, SPI_IOC_WR_BITS_PER_WORD, &bits);
+ioctl(fd, SPI_IOC_WR_MAX_SPEED_HZ, &hz);
+
+uint8_t tx[3] = { 0x01, 0x80, 0x00 };  /* MCP3008 ch0 */
+uint8_t rx[3] = { 0 };
+struct spi_ioc_transfer t;
+memset(&t, 0, sizeof t);
+t.tx_buf = (uintptr_t)tx;
+t.rx_buf = (uintptr_t)rx;
+t.len = sizeof tx;
+t.speed_hz = hz;
+t.bits_per_word = bits;
+ioctl(fd, SPI_IOC_MESSAGE(1), &t);
+int adc = ((rx[1] & 3) << 8) | rx[2];   /* 10 бит */
+```
+
+Собрано на Pi; SPI там выключен, запуск честно ответил «/dev/spidev0.0: No such file or directory». Обмен с MCP3008 не проверялся.
+
+- Режим (SPI_MODE_0..3) - полярность и фаза тактов (CPOL, CPHA), берётся из документации устройства.
+- Несколько spi_ioc_transfer в одном SPI_IOC_MESSAGE(n) идут под одним CS.
+
+## Конспект главы
+
+- Логика Raspberry Pi — строго 3,3 В (5 В сжигает SoC), ток вывода — до ~16 мА; в коде используй номера BCM (GPIO17), а не номера физических штырьков.
+- Работай с GPIO через символьное устройство /dev/gpiochipN (uAPI v2 или libgpiod v2), а не устаревший /sys/class/gpio: дескриптор автоматически освобождает линию при падении процесса и даёт фронты с метками времени через poll.
+- Шина I2C использует 7-битные адреса и подтяжки на SDA/SCL; для датчиков применяй ioctl I2C_RDWR с двумя i2c_msg (запись регистра + повторный START + чтение).
+- Шина SPI (SCLK, MOSI, MISO, CS) полнодуплексная: настройка режима CPOL/CPHA и скорости идёт через ioctl, а обмен — через SPI_IOC_MESSAGE(n) под общим CS.
+
+## Упражнения и разборы
+
+1. Почему старый скрипт echo 17 > /sys/class/gpio/export перестал работать на свежих ядрах Raspberry Pi OS (6.x)?
+Подсказка: проверь нумерацию контроллеров в /sys/class/gpio и отличия от uAPI /dev/gpiochip0.
+Разбор и ответ: в новых ядрах глобальные номера sysfs смещены (например, базовый номер 512, так что GPIO17 стал 529), а сам интерфейс sysfs объявлен устаревшим. Через /dev/gpiochip0 смещение внутри чипа всегда стабильно равно 17, а при закрытии дескриптора линия гарантированно освобождается.
+Типичная ошибка: пытаться жёстко зашить номер 529 в скрипт — при следующем обновлении ядра или на Pi 5 (чип RP1) базовый номер снова изменится.
+
+2. Почему при чтении регистра I2C-датчика лучше использовать один ioctl(fd, I2C_RDWR, ...) с двумя i2c_msg, чем последовательные write() и read() после I2C_SLAVE?
+Подсказка: что происходит на шине I2C между отдельными вызовами write() и read()?
+Разбор и ответ: раздельные write() и read() вставляют условие STOP между записью номера регистра и чтением ответа. Многие датчики после STOP сбрасывают указатель регистра на 0, а на шине с несколькими мастерами шину могут перехватить. Один I2C_RDWR с двумя i2c_msg генерирует повторный START (Repeated START) без освобождения шины.
+Типичная ошибка: не проверять возвращаемое значение ioctl(fd, I2C_RDWR, &d) — при успехе оно равно числу отправленных сообщений (2), а не 0.
+
+3. При обмене с 10-битным АЦП MCP3008 по SPI буфер rx содержит {0x00, 0x02, 0xFF}. Какое цифровое значение АЦП получено и какое напряжение при V_ref = 3,3 В?
+Подсказка: используй формулу из кода главы: ((rx[1] & 3) << 8) | rx[2].
+Разбор и ответ: (2 << 8) | 0xFF = 512 + 255 = 767 (из 1023). Напряжение равно 3,3 В * 767 / 1023 ≈ 2,474 В.
+Типичная ошибка: забыть наложить маску & 3 на rx[1] — старшие 6 бит rx[1] могут содержать мусор или нулевой стартовый бит, что исказит результат.
+
+4. Как отследить нажатие кнопки на GPIO17 из C без нагрузки на процессор (без цикла while (1) с опросом)?
+Подсказка: какие флаги нужно указать в req.config.flags и какой системный вызов ждёт событие на дескрипторе?
+Разбор и ответ: запросить линию с GPIO_V2_LINE_FLAG_INPUT | GPIO_V2_LINE_FLAG_EDGE_FALLING (и опционально _BIAS_PULL_UP и атрибут DEBOUNCE), затем спать в poll(&p, 1, timeout) на req.fd и при событии POLLIN прочитать struct gpio_v2_line_event через read(). Потребление CPU в ожидании равно 0%, а время фронта фиксируется ядром в наносекундах.
+Типичная ошибка: читать линию в бесконечном цикле без сна — это сжигает 100% одного ядра и пропускает короткие импульсы.
